@@ -148,6 +148,13 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
   const [expressSeoOpen, setExpressSeoOpen] = useState(true);
   const [expressChecklistOpen, setExpressChecklistOpen] = useState(false);
 
+  // External / Reference Link & Inline Toolbar Link Inserter state
+  const [externalLinkLabel, setExternalLinkLabel] = useState('');
+  const [externalLinkUrl, setExternalLinkUrl] = useState('');
+  const [inlineLinkTarget, setInlineLinkTarget] = useState<'express' | string | null>(null);
+  const [inlineLinkText, setInlineLinkText] = useState('');
+  const [inlineLinkUrl, setInlineLinkUrl] = useState('');
+
   // Gallery Image Upload & Library Picker state
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [imagePreviewFallback, setImagePreviewFallback] = useState('');
@@ -452,6 +459,81 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
       ]);
     }
     toast.success(`Internal link inserted: ${sugTitle.slice(0, 36)}...`);
+  };
+
+  const handleInsertExternalLink = (overrideLabel?: string, overrideUrl?: string) => {
+    const rawUrl = (overrideUrl ?? externalLinkUrl).trim();
+    const rawLabel = (overrideLabel ?? externalLinkLabel).trim();
+    if (!rawUrl) {
+      toast.warning('আগে অন্য ওয়েবসাইটের লিংক (https://...) দিন।');
+      return;
+    }
+    const cleanUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    const hostLabel = cleanUrl.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0] || 'Official Source';
+    const label = rawLabel || hostLabel;
+    const mdLink = `Source: [${label}](${cleanUrl})`;
+    if (expressMode) {
+      const nextText = expressBodyText.trim() ? `${expressBodyText.trim()}\n\n${mdLink}` : mdLink;
+      handleExpressBodyChange(nextText);
+    } else {
+      setBlocks((prev) => [
+        ...prev,
+        {
+          id: `b-ext-${Date.now()}`,
+          type: 'callout',
+          content: mdLink,
+        },
+      ]);
+    }
+    if (!overrideUrl) {
+      setExternalLinkLabel('');
+      setExternalLinkUrl('');
+    }
+    toast.success(`External website link added: ${label}`);
+  };
+
+  const openInlineLinkBar = (
+    target: 'express' | string,
+    textarea: HTMLTextAreaElement | null,
+    currentValue: string
+  ) => {
+    if (inlineLinkTarget === target) {
+      setInlineLinkTarget(null);
+      return;
+    }
+    const start = textarea?.selectionStart ?? currentValue.length;
+    const end = textarea?.selectionEnd ?? currentValue.length;
+    const selected = currentValue.slice(start, end).trim();
+    setInlineLinkText(selected);
+    setInlineLinkUrl('');
+    setInlineLinkTarget(target);
+  };
+
+  const applyInlineLinkToTextarea = (
+    textarea: HTMLTextAreaElement | null,
+    currentValue: string,
+    onChangeValue: (nextVal: string) => void
+  ) => {
+    const rawUrl = inlineLinkUrl.trim();
+    if (!rawUrl) {
+      toast.warning('আগে লিংক URL (https://... বা /...) দিন।');
+      return;
+    }
+    const normalizedUrl =
+      rawUrl.startsWith('/') || /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    const val = currentValue || '';
+    const start = textarea ? textarea.selectionStart ?? val.length : val.length;
+    const end = textarea ? textarea.selectionEnd ?? val.length : val.length;
+    const selected = val.slice(start, end).trim();
+    const anchor = inlineLinkText.trim() || selected || normalizedUrl.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0] || 'Read More';
+    const needsSpace = start > 0 && !/[\s\n]$/.test(val.slice(0, start));
+    const inserted = `${needsSpace ? ' ' : ''}[${anchor}](${normalizedUrl})`;
+    const nextVal = val.slice(0, start) + inserted + val.slice(end);
+    onChangeValue(nextVal);
+    setInlineLinkTarget(null);
+    setInlineLinkText('');
+    setInlineLinkUrl('');
+    toast.success(`Link "${anchor}" inserted!`);
   };
 
   const toggleRobotsToken = (token: string, conflictToken?: string) => {
@@ -1255,7 +1337,66 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                 >
                   <Quote className="w-3.5 h-3.5" /> Quote
                 </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openInlineLinkBar('express', expressTextareaRef.current, expressBodyText)
+                  }
+                  className={`min-h-[34px] px-2.5 py-1 border rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer ${
+                    inlineLinkTarget === 'express'
+                      ? 'bg-sky-600 text-white border-sky-600'
+                      : 'bg-white hover:bg-sky-600 hover:text-white border-slate-300 text-sky-700'
+                  }`}
+                  title="অন্য ওয়েবসাইট বা অভ্যন্তরীণ লিংক যোগ করুন"
+                >
+                  <LinkIcon className="w-3.5 h-3.5" /> 🔗 Link
+                </button>
               </div>
+              {inlineLinkTarget === 'express' && (
+                <div className="mb-2 p-2.5 bg-sky-50 border border-sky-200 rounded-xl space-y-2">
+                  <p className="text-[11px] font-bold text-sky-900">
+                    লেখার ভেতর ওয়েবসাইট লিংক বসান (অন্যের সাইট বা নিজের আর্টিকেল)
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={inlineLinkText}
+                      onChange={(e) => setInlineLinkText(e.target.value)}
+                      placeholder="লিংকের নাম (যেমন: La Liga Official)"
+                      className="px-2.5 py-1.5 text-xs bg-white border border-sky-200 rounded-lg"
+                    />
+                    <input
+                      type="url"
+                      value={inlineLinkUrl}
+                      onChange={(e) => setInlineLinkUrl(e.target.value)}
+                      placeholder="https://www.laliga.com বা /usa/..."
+                      className="px-2.5 py-1.5 text-xs bg-white border border-sky-200 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setInlineLinkTarget(null)}
+                      className="px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyInlineLinkToTextarea(
+                          expressTextareaRef.current,
+                          expressBodyText,
+                          handleExpressBodyChange
+                        )
+                      }
+                      className="px-3 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-[11px] font-extrabold cursor-pointer"
+                    >
+                      Insert Link
+                    </button>
+                  </div>
+                </div>
+              )}
               <textarea
                 ref={expressTextareaRef}
                 rows={9}
@@ -1813,6 +1954,35 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                           ))}
                         </div>
                       )}
+                      {/* Quick External Source Link in Mobile Checklist */}
+                      <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                        <p className="font-bold text-slate-800">
+                          External Website Link (অন্য ওয়েবসাইটের সোর্স লিংক):
+                        </p>
+                        <input
+                          type="text"
+                          value={externalLinkLabel}
+                          onChange={(e) => setExternalLinkLabel(e.target.value)}
+                          placeholder="সোর্সের নাম (যেমন: Official La Liga)"
+                          className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                        />
+                        <div className="flex gap-1.5">
+                          <input
+                            type="url"
+                            value={externalLinkUrl}
+                            onChange={(e) => setExternalLinkUrl(e.target.value)}
+                            placeholder="https://www.example.com"
+                            className="flex-1 px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleInsertExternalLink()}
+                            className="px-3 py-1.5 bg-slate-900 text-white rounded-lg text-[11px] font-bold shrink-0 cursor-pointer"
+                          >
+                            + Add Source
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2013,6 +2183,7 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                     {block.type === 'quote' ? <Quote className="w-3.5 h-3.5" /> : null}
                     {block.type === 'image' ? <ImageIcon className="w-3.5 h-3.5" /> : null}
                     {block.type === 'table' ? <TableIcon className="w-3.5 h-3.5" /> : null}
+                    {block.type === 'callout' ? <LinkIcon className="w-3.5 h-3.5 text-sky-600" /> : null}
                     {block.type} Block
                   </span>
 
@@ -2122,7 +2293,70 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                       >
                         <Quote className="w-3 h-3" /> Quote
                       </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openInlineLinkBar(
+                            block.id,
+                            paragraphTextareaRefs.current[block.id] || null,
+                            String(block.content || '')
+                          )
+                        }
+                        className={`px-2.5 py-1 border rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                          inlineLinkTarget === block.id
+                            ? 'bg-sky-600 text-white border-sky-600'
+                            : 'bg-sky-50 hover:bg-sky-600 hover:text-white border-sky-200 text-sky-700'
+                        }`}
+                        title="অন্য ওয়েবসাইটের লিংক বা নিজের লিংক যোগ করুন"
+                      >
+                        <LinkIcon className="w-3 h-3" /> 🔗 Link
+                      </button>
                     </div>
+                    {inlineLinkTarget === block.id && (
+                      <div className="p-2.5 bg-sky-50 border border-sky-200 rounded-xl space-y-2">
+                        <p className="text-[11px] font-bold text-sky-900">
+                          Insert Website Link (অন্যের সাইট বা নিজের আর্টিকেল)
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          <input
+                            type="text"
+                            value={inlineLinkText}
+                            onChange={(e) => setInlineLinkText(e.target.value)}
+                            placeholder="Link Text (e.g. Official La Liga)"
+                            className="px-2.5 py-1.5 text-xs bg-white border border-sky-200 rounded-lg"
+                          />
+                          <input
+                            type="url"
+                            value={inlineLinkUrl}
+                            onChange={(e) => setInlineLinkUrl(e.target.value)}
+                            placeholder="https://www.example.com"
+                            className="px-2.5 py-1.5 text-xs bg-white border border-sky-200 rounded-lg font-mono"
+                          />
+                        </div>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setInlineLinkTarget(null)}
+                            className="px-2 py-1 text-[11px] font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              applyInlineLinkToTextarea(
+                                paragraphTextareaRefs.current[block.id] || null,
+                                String(block.content || ''),
+                                (nextVal) => handleUpdateBlock(block.id, { content: nextVal })
+                              )
+                            }
+                            className="px-3 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-[11px] font-extrabold cursor-pointer"
+                          >
+                            Insert Link
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <textarea
                       ref={(el) => {
                         paragraphTextareaRefs.current[block.id] = el;
@@ -2132,7 +2366,22 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                       onChange={(e) => handleUpdateBlock(block.id, { content: e.target.value })}
                       onPaste={(e) => handleParagraphPaste(e, index)}
                       className="w-full text-sm text-slate-700 leading-relaxed border-none focus:outline-hidden resize-y placeholder:text-slate-300"
-                      placeholder="লেখা লিখুন বা Paste করুন—যেকোনো লেখা সিলেক্ট করে উপরে 'মোটা (B)' বা 'H2 হেডলাইন' চাপতে পারেন..."
+                      placeholder="লেখা লিখুন বা Paste করুন—যেকোনো লেখা সিলেক্ট করে উপরে 'মোটা (B)' বা '🔗 Link' চাপতে পারেন..."
+                    />
+                  </div>
+                )}
+
+                {block.type === 'callout' && (
+                  <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-xl space-y-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-sky-700 block">
+                      Link / Reference Callout
+                    </span>
+                    <input
+                      type="text"
+                      value={String(block.content || '')}
+                      onChange={(e) => handleUpdateBlock(block.id, { content: e.target.value })}
+                      placeholder="Source: [Official Website](https://...)"
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-sky-200 rounded-lg font-mono text-slate-800"
                     />
                   </div>
                 )}
@@ -3115,17 +3364,89 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                     {rankAudit.checks
                       .filter((c) => c.category === group.id)
                       .map((item) => (
-                        <div key={item.id} className="flex items-start justify-between gap-2 text-[11px]">
-                          <div>
-                            <span className={`font-semibold ${item.passed ? 'text-slate-800' : 'text-slate-600'}`}>
-                              {item.label}
-                            </span>
-                            <p className="text-[10px] text-slate-400">{item.tip}</p>
+                        <div key={item.id} className="space-y-1.5">
+                          <div className="flex items-start justify-between gap-2 text-[11px]">
+                            <div>
+                              <span className={`font-semibold ${item.passed ? 'text-slate-800' : 'text-slate-600'}`}>
+                                {item.label}
+                              </span>
+                              <p className="text-[10px] text-slate-400">{item.tip}</p>
+                            </div>
+                            {item.passed ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                            ) : (
+                              <AlertCircle className={`w-4 h-4 shrink-0 mt-0.5 ${item.partial ? 'text-sky-500' : 'text-amber-500'}`} />
+                            )}
                           </div>
-                          {item.passed ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                          ) : (
-                            <AlertCircle className={`w-4 h-4 shrink-0 mt-0.5 ${item.partial ? 'text-sky-500' : 'text-amber-500'}`} />
+
+                          {/* Quick inline fix controls directly inside Checklist for incomplete links / power words */}
+                          {!item.passed && item.id === 'internal-links' && (
+                            <div className="p-2 bg-white rounded-lg border border-amber-200 flex items-center justify-between gap-2">
+                              <span className="text-[10px] text-slate-600 font-medium">
+                                নিজের সাইটের আরেকটি খবরের লিংক যুক্ত করুন:
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setSeoActiveTab('advanced')}
+                                className="px-2 py-1 bg-slate-900 text-white rounded text-[10px] font-bold shrink-0 cursor-pointer"
+                              >
+                                + Pick Article
+                              </button>
+                            </div>
+                          )}
+
+                          {!item.passed && item.id === 'external-links' && (
+                            <div className="p-2.5 bg-white rounded-lg border border-amber-200 space-y-1.5">
+                              <p className="text-[10px] font-bold text-slate-700">
+                                অন্য ওয়েবসাইটের সোর্স লিংক যুক্ত করুন (External Link):
+                              </p>
+                              <input
+                                type="text"
+                                value={externalLinkLabel}
+                                onChange={(e) => setExternalLinkLabel(e.target.value)}
+                                placeholder="সোর্সের নাম (যেমন: La Liga Official)"
+                                className="w-full px-2 py-1 text-[11px] bg-slate-50 border border-slate-200 rounded"
+                              />
+                              <div className="flex gap-1.5">
+                                <input
+                                  type="url"
+                                  value={externalLinkUrl}
+                                  onChange={(e) => setExternalLinkUrl(e.target.value)}
+                                  placeholder="https://www.example.com"
+                                  className="flex-1 px-2 py-1 text-[11px] bg-slate-50 border border-slate-200 rounded font-mono"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleInsertExternalLink()}
+                                  className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded text-[10px] font-extrabold shrink-0 cursor-pointer"
+                                >
+                                  + Add Link
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {!item.passed && item.id === 'title-power' && (
+                            <div className="p-2 bg-white rounded-lg border border-amber-200 flex items-center justify-between gap-2">
+                              <span className="text-[10px] text-slate-600 font-medium">
+                                SEO Title-এ &ldquo;Latest&rdquo; বা &ldquo;Update&rdquo; যুক্ত করুন:
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const base = (seoTitle || title).trim();
+                                  if (base) {
+                                    setSeoTitle(base.includes(':') ? base.replace(':', ': Latest') : `${base} Update`);
+                                    toast.success('SEO Title-এ Power Word যুক্ত হয়েছে!');
+                                  } else {
+                                    setSeoActiveTab('meta');
+                                  }
+                                }}
+                                className="px-2 py-1 bg-slate-900 text-white rounded text-[10px] font-bold shrink-0 cursor-pointer"
+                              >
+                                + Add &ldquo;Latest&rdquo;
+                              </button>
+                            </div>
                           )}
                         </div>
                       ))}
@@ -3468,6 +3789,41 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                   </div>
                 </div>
 
+                {/* External Reference / Citation Link Adder */}
+                <div className="p-3 bg-sky-50/60 rounded-xl border border-sky-200 space-y-2">
+                  <div>
+                    <span className="font-bold text-slate-900 block">
+                      External Reference / Citation Link (অন্য ওয়েবসাইটের লিংক)
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      Google E-E-A-T আস্থার জন্য অফিশিয়াল বা নির্ভরযোগ্য সোর্সের লিংক দিন
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={externalLinkLabel}
+                    onChange={(e) => setExternalLinkLabel(e.target.value)}
+                    placeholder="সোর্সের নাম (যেমন: Official La Liga / Reuters)"
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg"
+                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="url"
+                      value={externalLinkUrl}
+                      onChange={(e) => setExternalLinkUrl(e.target.value)}
+                      placeholder="https://www.example.com/article"
+                      className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleInsertExternalLink()}
+                      className="px-3 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-[11px] font-extrabold shrink-0 cursor-pointer flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3 h-3" /> Add Link
+                    </button>
+                  </div>
+                </div>
+
                 {/* Live Internal Link Suggester */}
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
                   <span className="font-bold text-slate-800 block">
@@ -3600,6 +3956,11 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                             </cite>
                           )}
                         </blockquote>
+                      )}
+                      {sec.type === 'callout' && (
+                        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700">
+                          {renderInlineFormatting(sec.text)}
+                        </div>
                       )}
                       {sec.type === 'image' && (
                         <img

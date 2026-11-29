@@ -1,9 +1,9 @@
 import React from 'react';
 
-const INLINE_TOKEN_REGEX = /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+const INLINE_TOKEN_REGEX = /(\[[^\]\n]+\]\((?:https?:\/\/|\/)[^\s)]+\)|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
 
 /**
- * Safely renders inline [link](https://...), **bold**, and *italic* markers into React elements
+ * Safely renders inline [link](url), **bold**, and *italic* markers into React elements
  * without raw HTML injection.
  */
 export function renderInlineFormatting(text: string): React.ReactNode {
@@ -17,14 +17,16 @@ export function renderInlineFormatting(text: string): React.ReactNode {
   }
 
   return parts.map((part, idx) => {
-    const linkMatch = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    const linkMatch = part.match(/^\[([^\]\n]+)\]\(((?:https?:\/\/|\/)[^\s)]+)\)$/);
     if (linkMatch) {
+      const href = linkMatch[2];
+      const isExternal = /^https?:\/\//i.test(href) && !href.includes('official1.online');
       return (
         <a
           key={idx}
-          href={linkMatch[2]}
-          target="_blank"
-          rel="noopener noreferrer"
+          href={href}
+          target={isExternal ? '_blank' : undefined}
+          rel={isExternal ? 'noopener noreferrer' : undefined}
           className="text-sky-700 dark:text-sky-400 underline underline-offset-2 hover:text-sky-900 dark:hover:text-sky-300 font-medium"
         >
           {linkMatch[1]}
