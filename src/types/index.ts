@@ -279,6 +279,27 @@ export interface SystemSettings {
   breakingNewsText: string;
   rankSeo?: RankSeoSettings;
   seoRedirects?: SeoRedirectRule[];
+  amazonAffiliateTag?: string;
+}
+
+export interface AffiliateProduct {
+  id: string;
+  title: string;
+  description: string;
+  amazonUrl: string;
+  imageUrl: string;
+  category: string;
+  brand?: string;
+  price: string;
+  originalPrice?: string;
+  badgeText?: string;
+  asin?: string;
+  isFeatured?: boolean;
+  status: 'published' | 'draft';
+  clicks: number;
+  sortOrder?: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ActivityLog {

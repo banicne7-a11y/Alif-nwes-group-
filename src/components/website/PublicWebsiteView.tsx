@@ -24,10 +24,12 @@ import {
   Radio,
   ExternalLink,
   Lock,
+  ShoppingBag,
 } from 'lucide-react';
 import { db } from '../../services/db';
 import { api } from '../../services/api';
-import { Post, Comment, Page, AdPlacement, TargetCountry } from '../../types';
+import { Post, Comment, Page, AdPlacement, TargetCountry, AffiliateProduct } from '../../types';
+import { AffiliateStoreView } from './AffiliateStoreView';
 import { navigateTo, replaceRoute, parseCurrentRoute } from '../../services/router';
 import {
   COUNTRY_EDITIONS,
@@ -53,6 +55,7 @@ interface PublicWebsiteViewProps {
   onOpenAdminLogin: () => void;
   isAdminAuthenticated: boolean;
   onLogoutAdmin: () => void;
+  onOpenAdminAffiliate?: () => void;
   initialPost?: Post | null;
   initialPage?: Page | null;
 }
@@ -62,6 +65,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   onOpenAdminLogin,
   isAdminAuthenticated,
   onLogoutAdmin,
+  onOpenAdminAffiliate,
   initialPost,
   initialPage,
 }) => {
@@ -69,6 +73,13 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   const [categories, setCategories] = useState(() => db.getCategories());
   const [pages, setPages] = useState<Page[]>(() => db.getPages());
   const [ads, setAds] = useState<AdPlacement[]>(() => db.getAds());
+  const [affiliateProducts, setAffiliateProducts] = useState<AffiliateProduct[]>(() =>
+    db.getAffiliateProducts()
+  );
+  const [isAffiliateRoute, setIsAffiliateRoute] = useState<boolean>(() => {
+    const r = parseCurrentRoute();
+    return r.type === 'affiliate';
+  });
   const [settings, setSettings] = useState(() => db.getSettings());
   const [footerConfig, setFooterConfig] = useState(() => db.getFooterConfig());
   const [commentsList, setCommentsList] = useState<Comment[]>(() => db.getComments().filter((c) => c.status === 'approved'));
@@ -120,6 +131,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   const [shareCopied, setShareCopied] = useState(false);
 
   const handleOpenArticle = (post: Post) => {
+    setIsAffiliateRoute(false);
     setActiveArticle(post);
     setActivePage(null);
     if (post.targetCountry && isCountryEditionSlug(post.targetCountry)) {
@@ -127,6 +139,22 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
     }
     navigateTo(getPostPublicPath(post));
     applyPostSeoToHead(post);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenAffiliateStore = () => {
+    setIsAffiliateRoute(true);
+    setActiveArticle(null);
+    setActivePage(null);
+    navigateTo('/affiliated-produts');
+    updatePageSeo({
+      title: 'Recommended Amazon Products & Gear',
+      description:
+        'Curated Amazon product picks, electronics, workspace gear, and essentials recommended by Alif News 24.',
+      canonicalUrl:
+        (typeof window !== 'undefined' ? window.location.origin : 'https://www.official1.online') +
+        '/affiliated-produts',
+    });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -238,12 +266,19 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
       setCategories(latestCats);
       setPages(latestPages);
       setAds([...db.getAds()]);
+      setAffiliateProducts([...db.getAffiliateProducts()]);
       setSettings({ ...db.getSettings() });
       setFooterConfig({ ...db.getFooterConfig() });
       setCommentsList(db.getComments().filter((c) => c.status === 'approved'));
 
       const route = parseCurrentRoute();
-      if (route.type === 'article') {
+      if (route.type === 'affiliate') {
+        setIsAffiliateRoute(true);
+        setActiveArticle(null);
+        setActivePage(null);
+        setRouteResolving(false);
+      } else if (route.type === 'article') {
+        setIsAffiliateRoute(false);
         const foundPost = latestPosts.find((p) => p.slug === route.slug || p.id === route.slug);
         if (foundPost) {
           setActiveArticle(foundPost);
@@ -255,11 +290,13 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
           setRouteResolving(false);
         }
       } else if (route.type === 'country') {
+        setIsAffiliateRoute(false);
         setActiveCountry(route.country);
         setActiveArticle(null);
         setActivePage(null);
         setRouteResolving(false);
       } else if (route.type === 'page') {
+        setIsAffiliateRoute(false);
         const foundPage = latestPages.find((p) => p.slug === route.slug || p.id === route.slug);
         if (foundPage) {
           setActivePage(foundPage);
@@ -267,6 +304,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
           setRouteResolving(false);
         }
       } else if (route.type === 'category') {
+        setIsAffiliateRoute(false);
         const matchedCat = latestCats.find(
           (c) => c.slug.toLowerCase() === route.slug.toLowerCase() || c.name.toLowerCase() === route.slug.toLowerCase()
         );
@@ -275,6 +313,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         }
         setRouteResolving(false);
       } else {
+        setIsAffiliateRoute(false);
         setRouteResolving(false);
       }
 
@@ -405,6 +444,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   };
 
   const handleSelectCountryEdition = (country: TargetCountry) => {
+    setIsAffiliateRoute(false);
     setSelectedCategory('all');
     setActiveArticle(null);
     setActivePage(null);
@@ -423,6 +463,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   };
 
   const handleSelectHome = () => {
+    setIsAffiliateRoute(false);
     setSelectedCategory('all');
     setActiveArticle(null);
     setActivePage(null);
@@ -437,6 +478,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   };
 
   const handleSelectCategory = (catName: string) => {
+    setIsAffiliateRoute(false);
     setActiveArticle(null);
     setActivePage(null);
     if (catName.toLowerCase() === 'all') {
@@ -453,6 +495,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   };
 
   const handleSelectPage = (page: Page) => {
+    setIsAffiliateRoute(false);
     setActivePage(page);
     setActiveArticle(null);
     navigateTo('/page/' + page.slug);
@@ -465,6 +508,11 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
   const handleFooterLinkClick = (url: string) => {
     const cleanUrl = (url || '/').trim();
+    const lowerUrl = cleanUrl.replace(/\/+$/, '').toLowerCase();
+    if (lowerUrl === '/affiliated-produts' || lowerUrl === '/affiliated-products') {
+      handleOpenAffiliateStore();
+      return;
+    }
     if (cleanUrl === '#login' || cleanUrl === '/admin') {
       onOpenAdminLogin();
       return;
@@ -579,7 +627,17 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         setActiveArticle(null);
         setActivePage(null);
         updatePageSeo({ title: `${route.slug.toUpperCase()} News` });
+      } else if (route.type === 'affiliate') {
+        setIsAffiliateRoute(true);
+        setActiveArticle(null);
+        setActivePage(null);
+        updatePageSeo({
+          title: 'Recommended Amazon Products & Gear',
+          description:
+            'Curated Amazon product picks, electronics, workspace gear, and essentials recommended by Alif News 24.',
+        });
       } else {
+        setIsAffiliateRoute(false);
         updatePageSeo({ title: "America's 24/7 Live News Portal" });
       }
     }
@@ -588,7 +646,17 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
       const route = parseCurrentRoute();
       const latestPosts = db.getPosts().filter((p) => p.status === 'published');
       const latestPages = db.getPages();
-      if (route.type === 'article') {
+      if (route.type === 'affiliate') {
+        setIsAffiliateRoute(true);
+        setActiveArticle(null);
+        setActivePage(null);
+        updatePageSeo({
+          title: 'Recommended Amazon Products & Gear',
+          description:
+            'Curated Amazon product picks, electronics, workspace gear, and essentials recommended by Alif News 24.',
+        });
+      } else if (route.type === 'article') {
+        setIsAffiliateRoute(false);
         const found = latestPosts.find((p) => p.slug === route.slug || p.id === route.slug);
         if (found) {
           setActiveArticle(found);
@@ -602,12 +670,14 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
           });
         }
       } else if (route.type === 'country') {
+        setIsAffiliateRoute(false);
         setActiveCountry(route.country);
         setSelectedCategory('all');
         setActiveArticle(null);
         setActivePage(null);
         updatePageSeo({ title: COUNTRY_EDITIONS[route.country].tagline });
       } else if (route.type === 'page') {
+        setIsAffiliateRoute(false);
         const found = latestPages.find((p) => p.slug === route.slug || p.id === route.slug);
         if (found) {
           setActivePage(found);
@@ -618,11 +688,13 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
           });
         }
       } else if (route.type === 'category') {
+        setIsAffiliateRoute(false);
         setSelectedCategory(route.slug);
         setActiveArticle(null);
         setActivePage(null);
         updatePageSeo({ title: `${route.slug.toUpperCase()} News` });
       } else if (route.type === 'home') {
+        setIsAffiliateRoute(false);
         setActiveCountry('global');
         setActiveArticle(null);
         setActivePage(null);
@@ -838,7 +910,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                   setDrawerMenuOpen(false);
                 }}
                 className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all border ${
-                  !activeArticle && !activePage
+                  !activeArticle && !activePage && !isAffiliateRoute
                     ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs'
                     : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
@@ -846,6 +918,24 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                 <span className="flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
                   Frontpage (All News)
+                </span>
+                <ChevronRight className="w-4 h-4 opacity-70" />
+              </button>
+
+              <button
+                onClick={() => {
+                  handleOpenAffiliateStore();
+                  setDrawerMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
+                  isAffiliateRoute
+                    ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                    : 'border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 text-amber-900 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-950/40'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <ShoppingBag className="w-4 h-4" />
+                  <span>Shop · Amazon Recommendations</span>
                 </span>
                 <ChevronRight className="w-4 h-4 opacity-70" />
               </button>
@@ -1086,7 +1176,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
               <button
                 onClick={handleSelectHome}
                 className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
-                  selectedCategory === 'all' && !activeArticle && !activePage
+                  selectedCategory === 'all' && !activeArticle && !activePage && !isAffiliateRoute
                     ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-extrabold shadow-2xs'
                     : 'text-slate-700 dark:text-slate-300 hover:text-red-600'
                 }`}
@@ -1123,7 +1213,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         />
 
         {/* VIEW 0: DIRECT LINK LOADING SKELETON (While resolving /news/... or /page/... from Firestore) */}
-        {routeResolving && !activePage && !activeArticle ? (
+        {routeResolving && !activePage && !activeArticle && !isAffiliateRoute ? (
           <div className="max-w-4xl mx-auto py-12 space-y-6 animate-pulse">
             <div className="h-4 w-32 bg-slate-200 dark:bg-slate-800 rounded" />
             <div className="h-10 w-3/4 bg-slate-200 dark:bg-slate-800 rounded-lg" />
@@ -1134,6 +1224,14 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
               <div className="h-4 w-4/6 bg-slate-200 dark:bg-slate-800 rounded" />
             </div>
           </div>
+        ) : isAffiliateRoute ? (
+          <AffiliateStoreView
+            products={affiliateProducts}
+            amazonAffiliateTag={settings.amazonAffiliateTag}
+            onBackHome={handleSelectHome}
+            isAdminAuthenticated={isAdminAuthenticated}
+            onOpenAdminAffiliate={onOpenAdminAffiliate}
+          />
         ) : activePage ? (
           <div className="space-y-6 max-w-4xl mx-auto">
             <button
@@ -2250,6 +2348,15 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                         {page.title}
                       </button>
                     ))}
+                {col.id === 'col-2' && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAffiliateStore}
+                    className="block text-left hover:text-red-600 transition-colors cursor-pointer font-semibold text-amber-700 dark:text-amber-400"
+                  >
+                    Recommended Amazon Products
+                  </button>
+                )}
               </div>
             </div>
           ))}

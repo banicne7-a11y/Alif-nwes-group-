@@ -39,8 +39,10 @@ export default async function handler(req: any, res: any) {
     }
 
     const rawType = String(req.query?.type || 'article').toLowerCase();
-    const type: 'article' | 'page' | 'country' | 'home' =
-      rawType === 'page'
+    const type: 'article' | 'page' | 'country' | 'home' | 'affiliate' =
+      rawType === 'affiliate'
+        ? 'affiliate'
+        : rawType === 'page'
         ? 'page'
         : rawType === 'country'
         ? 'country'

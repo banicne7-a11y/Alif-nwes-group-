@@ -3448,6 +3448,32 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                               </button>
                             </div>
                           )}
+
+                          {!item.passed && item.id === 'title-number' && (
+                            <div className="p-2 bg-white rounded-lg border border-amber-200 flex items-center justify-between gap-2">
+                              <span className="text-[10px] text-slate-600 font-medium">
+                                SEO Title-এ সাল (&ldquo;2026&rdquo;) বা সংখ্যা যুক্ত করুন:
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const base = (seoTitle || title).trim();
+                                  if (base) {
+                                    const nextTitle = base.includes(':')
+                                      ? base.replace(':', ' 2026:')
+                                      : `${base} 2026`;
+                                    setSeoTitle(nextTitle);
+                                    toast.success('SEO Title-এ 2026 যুক্ত হয়েছে!');
+                                  } else {
+                                    setSeoActiveTab('meta');
+                                  }
+                                }}
+                                className="px-2 py-1 bg-slate-900 text-white rounded text-[10px] font-bold shrink-0 cursor-pointer"
+                              >
+                                + Add &ldquo;2026&rdquo;
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ))}
                   </div>

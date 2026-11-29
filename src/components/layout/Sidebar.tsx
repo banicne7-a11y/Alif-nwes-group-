@@ -28,6 +28,7 @@ import {
   Database,
   Radio,
   Calendar,
+  ShoppingBag,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -277,6 +278,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span>Ad Spaces</span>
             </div>
             <span className="text-[11px] text-slate-400 font-semibold">13 Slots</span>
+          </button>
+
+          {/* Amazon Affiliate Products */}
+          <button
+            onClick={() => handleNav('affiliate')}
+            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+              currentView === 'affiliate'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <ShoppingBag className="w-4 h-4 text-amber-400" />
+              <span>Amazon Affiliate</span>
+            </div>
+            <span className="text-[10px] text-amber-400 font-bold">Store</span>
           </button>
 
           {/* Static Pages */}

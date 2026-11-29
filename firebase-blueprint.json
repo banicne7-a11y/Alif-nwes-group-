@@ -184,6 +184,7 @@
         "robotsTxt": { "type": "string", "maxLength": 5000 },
         "rankSeo": { "type": "object" },
         "seoRedirects": { "type": "array" },
+        "amazonAffiliateTag": { "type": "string", "maxLength": 64 },
         "aboutText": { "type": "string", "maxLength": 2000 },
         "publisherText": { "type": "string", "maxLength": 300 },
         "copyrightText": { "type": "string", "maxLength": 300 },
@@ -254,6 +255,31 @@
         "level": { "type": "string", "enum": ["info", "warning", "security", "success"] }
       },
       "required": ["id", "action", "timestamp"]
+    },
+    "AffiliateProduct": {
+      "title": "AffiliateProduct",
+      "description": "Amazon affiliate product recommendation shared on /affiliated-produts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "amazonUrl": { "type": "string", "minLength": 8, "maxLength": 2000 },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "category": { "type": "string", "maxLength": 100 },
+        "brand": { "type": "string", "maxLength": 100 },
+        "price": { "type": "string", "maxLength": 40 },
+        "originalPrice": { "type": "string", "maxLength": 40 },
+        "badgeText": { "type": "string", "maxLength": 60 },
+        "asin": { "type": "string", "maxLength": 32 },
+        "isFeatured": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["published", "draft"] },
+        "clicks": { "type": "number" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "amazonUrl", "status"]
     }
   },
   "firestore": {
@@ -308,6 +334,10 @@
     "/logs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },
       "description": "Admin security and editorial activity logs"
+    },
+    "/affiliate_products/{productId}": {
+      "schema": { "$ref": "#/entities/AffiliateProduct" },
+      "description": "Amazon affiliate products curated for /affiliated-produts"
     }
   }
 }

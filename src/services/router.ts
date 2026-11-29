@@ -2,6 +2,7 @@ import { CountryRouteSlug, isCountryEditionSlug } from '../utils/countryEditions
 
 export type RouteInfo =
   | { type: 'home' }
+  | { type: 'affiliate' }
   | { type: 'country'; country: CountryRouteSlug }
   | { type: 'article'; slug: string; country?: CountryRouteSlug }
   | { type: 'page'; slug: string }
@@ -16,6 +17,11 @@ export function parseCurrentRoute(
 ): RouteInfo {
   // Normalize path
   const cleanPath = pathname.replace(/\/+$/, '') || '/';
+  const lowerPath = cleanPath.toLowerCase();
+
+  if (lowerPath === '/affiliated-produts' || lowerPath === '/affiliated-products') {
+    return { type: 'affiliate' };
+  }
 
   // Admin routing: /admin or /admin/:view
   if (cleanPath.startsWith('/admin')) {

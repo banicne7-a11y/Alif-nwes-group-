@@ -33,6 +33,7 @@ import {
   SystemSettings,
   ActivityLog,
   FooterConfig,
+  AffiliateProduct,
 } from '../types';
 
 const ADMIN_EMAILS = ['alifsheenshopping@gmail.com', 'banicne7@gmail.com'];
@@ -264,6 +265,7 @@ export function sanitizePublicSettings(s: SystemSettings): Record<string, any> {
     breakingNewsTickerActive: !!s.breakingNewsTickerActive,
     breakingNewsText: trunc(s.breakingNewsText, 1000),
     robotsTxt: trunc(s.robotsTxt || '', 5000),
+    amazonAffiliateTag: trunc(s.amazonAffiliateTag || '', 64),
   };
   if (s.rankSeo && typeof s.rankSeo === 'object') {
     payload.rankSeo = cleanUndefined(s.rankSeo);
@@ -353,6 +355,29 @@ export function sanitizeLog(l: ActivityLog): Record<string, any> {
   });
 }
 
+export function sanitizeAffiliateProduct(p: AffiliateProduct): Record<string, any> {
+  const allowed: Record<string, any> = {
+    id: safeId(p.id),
+    title: trunc(p.title || 'Amazon Product', 240),
+    description: trunc(p.description || '', 2000),
+    amazonUrl: trunc(p.amazonUrl || 'https://www.amazon.com', 2000),
+    imageUrl: trunc(p.imageUrl || '', 450000),
+    category: trunc(p.category || 'Recommended Gear', 100),
+    brand: trunc(p.brand || '', 100),
+    price: trunc(p.price || '', 40),
+    originalPrice: trunc(p.originalPrice || '', 40),
+    badgeText: trunc(p.badgeText || '', 60),
+    asin: trunc(p.asin || '', 32),
+    isFeatured: !!p.isFeatured,
+    status: p.status === 'draft' ? 'draft' : 'published',
+    clicks: Math.max(0, Number(p.clicks) || 0),
+    sortOrder: Number(p.sortOrder) || 0,
+    createdAt: trunc(p.createdAt || new Date().toISOString(), 64),
+    updatedAt: trunc(p.updatedAt || new Date().toISOString(), 64),
+  };
+  return cleanUndefined(allowed);
+}
+
 // -------------------------------------------------------------
 // Real-Time Sync Callbacks
 // -------------------------------------------------------------
@@ -364,6 +389,7 @@ export interface SyncCallbacks {
   onAdsUpdate: (ads: AdPlacement[], firestoreInitialized: boolean) => void;
   onMediaUpdate: (media: MediaItem[], firestoreInitialized: boolean) => void;
   onCommentsUpdate: (comments: Comment[], firestoreInitialized: boolean) => void;
+  onAffiliateProductsUpdate: (products: AffiliateProduct[], firestoreInitialized: boolean) => void;
   onPublicSettingsUpdate: (settings: Partial<SystemSettings>) => void;
   onFooterConfigUpdate: (footer: FooterConfig) => void;
   onAdminSettingsUpdate: (settings: Partial<SystemSettings>) => void;
@@ -625,13 +651,56 @@ class FirestoreSyncService {
       }
     );
 
+    // 7. Affiliate Products
+    const affQuery = isAdmin
+      ? collection(firestoreDb, 'affiliate_products')
+      : query(collection(firestoreDb, 'affiliate_products'), where('status', '==', 'published'));
+    const unsubAffiliate = onSnapshot(
+      affQuery,
+      (snap) => {
+        const products: AffiliateProduct[] = snap.docs.map((d) => {
+          const raw = d.data() as any;
+          return {
+            id: raw.id || d.id,
+            title: raw.title || 'Amazon Product',
+            description: raw.description || '',
+            amazonUrl: raw.amazonUrl || '',
+            imageUrl: raw.imageUrl || '',
+            category: raw.category || 'Recommended Gear',
+            brand: raw.brand || '',
+            price: raw.price || '',
+            originalPrice: raw.originalPrice || '',
+            badgeText: raw.badgeText || '',
+            asin: raw.asin || '',
+            isFeatured: !!raw.isFeatured,
+            status: raw.status === 'draft' ? 'draft' : 'published',
+            clicks: Number(raw.clicks) || 0,
+            sortOrder: Number(raw.sortOrder) || 0,
+            createdAt: raw.createdAt || '',
+            updatedAt: raw.updatedAt || '',
+          };
+        });
+        products.sort((a, b) => {
+          if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) {
+            return b.isFeatured ? 1 : -1;
+          }
+          return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
+        });
+        cb.onAffiliateProductsUpdate(products, this.isRemoteConfigInitialized || !snap.empty);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'affiliate_products');
+      }
+    );
+
     this.unsubscribers.push(
       unsubConfig,
       unsubPosts,
       unsubCats,
       unsubPages,
       unsubAds,
-      unsubComments
+      unsubComments,
+      unsubAffiliate
     );
   }
 
@@ -769,6 +838,19 @@ class FirestoreSyncService {
       const msg = error instanceof Error ? error.message : String(error);
       if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
         console.warn(`Firestore view increment permission warning on ${path}:`, msg);
+      }
+    }
+  }
+
+  public async incrementAffiliateClickRemote(productId: string): Promise<void> {
+    const cleanId = safeId(productId);
+    const path = `affiliate_products/${cleanId}`;
+    try {
+      await updateDoc(doc(firestoreDb, 'affiliate_products', cleanId), { clicks: increment(1) });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+        console.warn(`Firestore affiliate click increment warning on ${path}:`, msg);
       }
     }
   }

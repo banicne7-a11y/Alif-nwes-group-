@@ -739,10 +739,39 @@ async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]>
   return items;
 }
 
+async function fetchPublishedAffiliateProducts(): Promise<
+  Array<{ title: string; description: string; amazonUrl: string; price: string; category: string }>
+> {
+  try {
+    const docs = await queryFirestore({
+      from: [{ collectionId: 'affiliate_products' }],
+      where: {
+        fieldFilter: {
+          field: { fieldPath: 'status' },
+          op: 'EQUAL',
+          value: { stringValue: 'published' },
+        },
+      },
+      limit: 60,
+    });
+    return docs
+      .map((f) => ({
+        title: readStr(f, 'title'),
+        description: readStr(f, 'description'),
+        amazonUrl: readStr(f, 'amazonUrl'),
+        price: readStr(f, 'price'),
+        category: readStr(f, 'category'),
+      }))
+      .filter((x) => Boolean(x.title && x.amazonUrl));
+  } catch {
+    return [];
+  }
+}
+
 export async function injectSeoIntoHtml(
   templateHtml: string,
   options: {
-    type: 'article' | 'page' | 'country' | 'home';
+    type: 'article' | 'page' | 'country' | 'home' | 'affiliate';
     slug?: string;
     country?: string;
     baseUrl: string;
@@ -751,7 +780,7 @@ export async function injectSeoIntoHtml(
 ): Promise<string> {
   const cleanBase = options.baseUrl.replace(/\/+$/, '');
   const countryKey = (options.country || '').toLowerCase().trim();
-  const [entity, siteCfg, countryPosts] = await Promise.all([
+  const [entity, siteCfg, countryPosts, affiliateItems] = await Promise.all([
     options.type === 'article' || options.type === 'page'
       ? fetchEntityBySlug(options.type, options.slug || '')
       : Promise.resolve(null),
@@ -761,6 +790,7 @@ export async function injectSeoIntoHtml(
       : options.type === 'home'
       ? fetchCountryPosts('global')
       : Promise.resolve([]),
+    options.type === 'affiliate' ? fetchPublishedAffiliateProducts() : Promise.resolve([]),
   ]);
 
   let html = templateHtml;
@@ -923,6 +953,78 @@ export async function injectSeoIntoHtml(
     </div>`;
 
     html = html.replace(/<div\s+id="root"\s*><\/div>/i, countryBody);
+    return html;
+  }
+
+  if (options.type === 'affiliate') {
+    const canonicalUrl = `${cleanBase}/affiliated-produts`;
+    const affTitle = `Curated Amazon Products & Gear ${siteCfg.titleSeparator} ${siteCfg.siteName}`;
+    const affDesc =
+      'Recommended electronics, workspace gear, books, and everyday essentials curated by Alif News 24. Amazon Associate picks.';
+    html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(affTitle)}</title>`);
+    html = html.replace(
+      /<meta\s+name="description"[^>]*>/i,
+      `<meta name="description" content="${escapeHtml(affDesc)}" />`
+    );
+    html = injectSocialMetaTags(html, {
+      title: `Curated Amazon Products & Gear`,
+      description: affDesc,
+      canonicalUrl,
+      ogImage: siteCfg.defaultOgImage,
+      ogType: 'website',
+      robots: defaultRobots,
+      twitterHandle: siteCfg.twitterHandle,
+    });
+
+    const itemListJsonLd = {
+      '@context': 'https://schema.org',
+      '@type': 'CollectionPage',
+      name: 'Curated Amazon Products & Gear',
+      description: affDesc,
+      url: canonicalUrl,
+      mainEntity: {
+        '@type': 'ItemList',
+        itemListElement: affiliateItems.slice(0, 30).map((item, idx) => ({
+          '@type': 'ListItem',
+          position: idx + 1,
+          name: item.title,
+          url: item.amazonUrl,
+        })),
+      },
+    };
+    html = html.replace(
+      /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
+      `<script type="application/ld+json">\n    ${JSON.stringify(itemListJsonLd)}\n    </script>`
+    );
+
+    const listHtml = affiliateItems
+      .map(
+        (item) =>
+          `<li style="margin-bottom:18px;"><strong>${escapeHtml(item.title)}</strong>${
+            item.price ? ` — <span>${escapeHtml(item.price)}</span>` : ''
+          }<p style="margin:4px 0;color:#475569;font-size:14px;">${escapeHtml(
+            item.description
+          )}</p><a href="${escapeHtml(
+            item.amazonUrl
+          )}" rel="nofollow sponsored noopener noreferrer">View on Amazon</a></li>`
+      )
+      .join('\n');
+
+    const affBody = `
+    <div id="root">
+      <main style="max-width:860px;margin:40px auto;padding:0 20px;font-family:Georgia,serif;color:#0f172a;line-height:1.6;">
+        <p style="font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#b45309;font-weight:700;">${escapeHtml(
+          siteCfg.siteName
+        )} · Affiliate Storefront</p>
+        <h1 style="font-size:32px;line-height:1.25;margin:8px 0 12px;">Curated Amazon Products & Gear</h1>
+        <p style="color:#475569;margin-bottom:24px;">Affiliate Disclosure: As an Amazon Associate, ${escapeHtml(
+          siteCfg.siteName
+        )} earns from qualifying purchases.</p>
+        <ul style="list-style:none;padding:0;margin:0;">${listHtml}</ul>
+      </main>
+    </div>`;
+
+    html = html.replace(/<div\s+id="root"\s*><\/div>/i, affBody);
     return html;
   }
 

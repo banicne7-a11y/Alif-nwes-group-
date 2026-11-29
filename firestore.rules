@@ -167,11 +167,12 @@ service cloud.firestore {
           'permalinkStructure', 'logoUrl', 'faviconUrl', 'primaryColor',
           'darkMode', 'googleAnalyticsId', 'searchConsoleCode', 'adsenseClientId',
           'autoAds', 'breakingNewsTickerActive', 'breakingNewsText',
-          'robotsTxt', 'rankSeo', 'seoRedirects',
+          'robotsTxt', 'rankSeo', 'seoRedirects', 'amazonAffiliateTag',
           'aboutText', 'publisherText', 'copyrightText', 'columns'
         ])
         && isValidId(data.id)
         && (!('siteName' in data) || (data.siteName is string && data.siteName.size() <= 150))
+        && (!('amazonAffiliateTag' in data) || (data.amazonAffiliateTag is string && data.amazonAffiliateTag.size() <= 64))
         && (!('breakingNewsText' in data) || (data.breakingNewsText is string && data.breakingNewsText.size() <= 1000))
         && (!('robotsTxt' in data) || (data.robotsTxt is string && data.robotsTxt.size() <= 5000))
         && (!('rankSeo' in data) || data.rankSeo is map)
@@ -212,6 +213,28 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.action is string && data.action.size() <= 200
         && data.timestamp is string && data.timestamp.size() <= 64;
+    }
+
+    function isValidAffiliateProduct(data) {
+      return data.keys().hasAll(['id', 'title', 'amazonUrl', 'status'])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'amazonUrl', 'imageUrl', 'category',
+          'brand', 'price', 'originalPrice', 'badgeText', 'asin',
+          'isFeatured', 'status', 'clicks', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.amazonUrl is string && data.amazonUrl.size() >= 8 && data.amazonUrl.size() <= 2000
+        && data.status in ['published', 'draft']
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 450000))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 100))
+        && (!('brand' in data) || (data.brand is string && data.brand.size() <= 100))
+        && (!('price' in data) || (data.price is string && data.price.size() <= 40))
+        && (!('originalPrice' in data) || (data.originalPrice is string && data.originalPrice.size() <= 40))
+        && (!('badgeText' in data) || (data.badgeText is string && data.badgeText.size() <= 60))
+        && (!('asin' in data) || (data.asin is string && data.asin.size() <= 32))
+        && (!('clicks' in data) || (data.clicks is number && data.clicks >= 0));
     }
 
     // ---------------------------------------------------------
@@ -329,6 +352,25 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create, update: if isValidId(logId) && isAdmin() && isValidActivityLog(incoming());
       allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    match /affiliate_products/{productId} {
+      allow get: if isValidId(productId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(productId) && isAdmin() && isValidAffiliateProduct(incoming());
+      allow update: if isValidId(productId) && isValidAffiliateProduct(incoming()) && (
+        isAdmin() ||
+        (
+          existing().status == 'published' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['clicks']) &&
+          incoming().clicks is number &&
+          (
+            (('clicks' in existing()) && existing().clicks is number && incoming().clicks == existing().clicks + 1) ||
+            (!('clicks' in existing()) && incoming().clicks == 1)
+          )
+        )
+      );
+      allow delete: if isValidId(productId) && isAdmin();
     }
   }
 }

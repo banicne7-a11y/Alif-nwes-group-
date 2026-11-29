@@ -405,6 +405,24 @@ async function startServer() {
       }
     });
 
+    app.get(['/affiliated-produts', '/affiliated-products'], async (req, res, next) => {
+      try {
+        if (await handleGlobalRedirect(req, res)) return;
+        const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
+        const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+        const baseUrl = `${protocol}://${host}`;
+        const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const finalHtml = await injectSeoIntoHtml(transformed, {
+          type: 'affiliate',
+          baseUrl,
+        });
+        res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+      } catch (e) {
+        next(e);
+      }
+    });
+
     app.get(
       ['/:country(usa|uk|canada|australia)', '/:country(usa|uk|canada|australia)/:slug', '/news/:slug', '/page/:slug'],
       async (req, res, next) => {
@@ -460,6 +478,18 @@ async function startServer() {
         type: 'home',
         baseUrl,
         isSearchQuery: Boolean(req.query?.search || req.query?.s),
+      });
+      res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+    });
+    app.get(['/affiliated-produts', '/affiliated-products'], async (req, res) => {
+      if (await handleGlobalRedirect(req, res)) return;
+      const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
+      const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+      const baseUrl = `${protocol}://${host}`;
+      const distHtml = fs.readFileSync(path.resolve(__dirname, 'dist', 'index.html'), 'utf8');
+      const finalHtml = await injectSeoIntoHtml(distHtml, {
+        type: 'affiliate',
+        baseUrl,
       });
       res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
     });

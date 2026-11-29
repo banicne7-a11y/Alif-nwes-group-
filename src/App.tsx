@@ -24,6 +24,7 @@ import { AdvancedToolsView } from './components/advanced/AdvancedToolsView';
 import { AppearanceView } from './components/appearance/AppearanceView';
 import { SecurityBackupView } from './components/security/SecurityBackupView';
 import { SettingsView } from './components/settings/SettingsView';
+import { AffiliateManagerView } from './components/affiliate/AffiliateManagerView';
 import { PublicWebsiteView } from './components/website/PublicWebsiteView';
 import { ToastContainer } from './components/common/ToastContainer';
 import { db } from './services/db';
@@ -171,6 +172,16 @@ export default function App() {
           title: catObj?.metaTitle || `${catObj?.name || route.slug.toUpperCase()} News`,
           description: catObj?.metaDescription || `Latest verified ${route.slug} news, analysis, and coverage.`,
         });
+      } else if (route.type === 'affiliate') {
+        setIsWebsiteMode(true);
+        setPreviewArticle(null);
+        setPreviewPage(null);
+        updatePageSeo({
+          title: 'Recommended Amazon Products & Gear',
+          description:
+            'Curated Amazon product picks, electronics, workspace gear, and essentials recommended by Alif News 24.',
+          canonicalUrl: `${typeof window !== 'undefined' ? window.location.origin : 'https://www.official1.online'}/affiliated-produts`,
+        });
       } else {
         setIsWebsiteMode(true);
         setPreviewArticle(null);
@@ -312,6 +323,7 @@ export default function App() {
           onOpenAdminLogin={() => setIsLoginModalOpen(true)}
           isAdminAuthenticated={isAdminAuthenticated}
           onLogoutAdmin={handleLogoutAdmin}
+          onOpenAdminAffiliate={() => handleNavigate('affiliate')}
           initialPost={previewArticle}
           initialPage={previewPage}
         />
@@ -417,6 +429,17 @@ export default function App() {
           {currentView === 'breaking-news' && <BreakingTrendingView />}
 
           {currentView === 'ads' && <AdPlacementsView />}
+
+          {currentView === 'affiliate' && (
+            <AffiliateManagerView
+              onOpenPublicStore={() => {
+                setPreviewArticle(null);
+                setPreviewPage(null);
+                setIsWebsiteMode(true);
+                navigateTo('/affiliated-produts');
+              }}
+            />
+          )}
 
           {currentView === 'media' && <MediaLibraryView />}
 

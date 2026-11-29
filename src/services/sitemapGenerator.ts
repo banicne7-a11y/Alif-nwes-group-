@@ -277,6 +277,12 @@ export async function generateStandardSitemapXml(baseUrl: string): Promise<strin
       changefreq: 'always',
       priority: '1.0',
     },
+    {
+      loc: `${cleanBase}/affiliated-produts`,
+      lastmod: today,
+      changefreq: 'daily',
+      priority: '0.8',
+    },
     ...countryEditions,
     ...posts,
     ...categories,

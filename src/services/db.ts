@@ -15,6 +15,7 @@ import {
   FooterConfig,
   FooterColumn,
   FooterMenuItem,
+  AffiliateProduct,
 } from '../types';
 import {
   firestoreSync,
@@ -33,6 +34,7 @@ import {
   sanitizeSubscriber,
   sanitizeCampaign,
   sanitizeLog,
+  sanitizeAffiliateProduct,
 } from './firestoreSync';
 import { DEFAULT_RANK_SEO_SETTINGS } from '../utils/rankSeo';
 
@@ -54,6 +56,7 @@ export interface DatabaseState {
   backups: BackupRecord[];
   currentUser: User;
   footerConfig: FooterConfig;
+  affiliateProducts?: AffiliateProduct[];
 }
 
 // Initial seed categories matching Screenshot 1
@@ -1440,6 +1443,10 @@ class DatabaseService {
         this.state.comments = comments;
         this.save();
       },
+      onAffiliateProductsUpdate: (products) => {
+        this.state.affiliateProducts = products;
+        this.save();
+      },
       onPublicSettingsUpdate: (updates) => {
         this.state.settings = { ...this.state.settings, ...updates };
         if (this.state.settings.siteUrl === 'https://alifnews24.com') {
@@ -1525,6 +1532,9 @@ class DatabaseService {
         if (parsed.settings && (!parsed.settings.googleAnalyticsId || parsed.settings.googleAnalyticsId === 'G-AN24820921')) {
           parsed.settings.googleAnalyticsId = 'G-VDEL10JT6W';
         }
+        if (!Array.isArray(parsed.affiliateProducts)) {
+          parsed.affiliateProducts = [];
+        }
         return parsed;
       }
     } catch (e) {
@@ -1547,6 +1557,7 @@ class DatabaseService {
       backups: initialBackups,
       currentUser: initialUsers[0],
       footerConfig: initialFooterConfig,
+      affiliateProducts: [],
     };
   }
 
@@ -2718,6 +2729,93 @@ class DatabaseService {
       return col;
     });
     this.updateFooterConfig({ columns: config.columns });
+  }
+
+  // -------------------------
+  // Amazon Affiliate Products
+  // -------------------------
+  public getAffiliateProducts(): AffiliateProduct[] {
+    return Array.isArray(this.state.affiliateProducts) ? this.state.affiliateProducts : [];
+  }
+
+  public saveAffiliateProduct(
+    productData: Partial<AffiliateProduct> & { title: string; amazonUrl: string }
+  ): AffiliateProduct {
+    const now = new Date().toISOString();
+    const list = this.getAffiliateProducts();
+
+    if (productData.id) {
+      const idx = list.findIndex((p) => p.id === productData.id);
+      if (idx !== -1) {
+        const updated: AffiliateProduct = {
+          ...list[idx],
+          ...productData,
+          updatedAt: now,
+        };
+        const nextList = [...list];
+        nextList[idx] = updated;
+        this.state.affiliateProducts = nextList;
+        this.logAction('Affiliate Product Updated', `Updated "${updated.title}"`);
+        this.save();
+        firestoreSync
+          .writeDoc('affiliate_products', updated.id, sanitizeAffiliateProduct(updated))
+          .catch(console.error);
+        return updated;
+      }
+    }
+
+    const newProduct: AffiliateProduct = {
+      id: `aff-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: productData.title.trim(),
+      description: (productData.description || '').trim(),
+      amazonUrl: productData.amazonUrl.trim(),
+      imageUrl: (productData.imageUrl || '').trim(),
+      category: (productData.category || 'Tech & Gadgets').trim(),
+      brand: (productData.brand || '').trim(),
+      price: (productData.price || '').trim(),
+      originalPrice: (productData.originalPrice || '').trim(),
+      badgeText: (productData.badgeText || '').trim(),
+      asin: (productData.asin || '').trim().toUpperCase(),
+      isFeatured: !!productData.isFeatured,
+      status: productData.status === 'draft' ? 'draft' : 'published',
+      clicks: Math.max(0, Number(productData.clicks) || 0),
+      sortOrder: Number(productData.sortOrder) || 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.state.affiliateProducts = [newProduct, ...list];
+    this.logAction('Affiliate Product Added', `Shared Amazon product "${newProduct.title}"`, 'success');
+    this.save();
+    firestoreSync
+      .writeDoc('affiliate_products', newProduct.id, sanitizeAffiliateProduct(newProduct))
+      .catch(console.error);
+    return newProduct;
+  }
+
+  public deleteAffiliateProduct(id: string): void {
+    const list = this.getAffiliateProducts();
+    const target = list.find((p) => p.id === id);
+    this.state.affiliateProducts = list.filter((p) => p.id !== id);
+    if (target) {
+      this.logAction('Affiliate Product Deleted', `Removed "${target.title}"`, 'warning');
+    }
+    this.save();
+    firestoreSync.deleteRemoteDoc('affiliate_products', id).catch(console.error);
+  }
+
+  public incrementAffiliateClick(id: string): void {
+    const list = this.getAffiliateProducts();
+    const idx = list.findIndex((p) => p.id === id);
+    if (idx === -1 || list[idx].status !== 'published') return;
+    const nextList = [...list];
+    nextList[idx] = {
+      ...nextList[idx],
+      clicks: (nextList[idx].clicks || 0) + 1,
+    };
+    this.state.affiliateProducts = nextList;
+    this.save();
+    firestoreSync.incrementAffiliateClickRemote(id).catch(() => {});
   }
 
   public resetToFactory(): void {
