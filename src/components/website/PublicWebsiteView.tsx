@@ -935,7 +935,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
               >
                 <span className="flex items-center gap-2">
                   <ShoppingBag className="w-4 h-4" />
-                  <span>Shop · Amazon Recommendations</span>
+                  <span>Amazon Products</span>
                 </span>
                 <ChevronRight className="w-4 h-4 opacity-70" />
               </button>
@@ -1169,13 +1169,14 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
           </div>
         </div>
 
-        {/* 5. CATEGORY NAVIGATION BAR (ONLY CATEGORIES - NO PAGES) */}
+        {/* 5. CATEGORY NAVIGATION BAR + AMAZON PRODUCTS */}
         <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <div className="max-w-7xl mx-auto px-4 sm:px-8 overflow-x-auto scrollbar-none">
             <nav className="flex items-center gap-2 py-2.5 text-xs font-bold whitespace-nowrap">
               <button
+                type="button"
                 onClick={handleSelectHome}
-                className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                className={`min-h-[36px] px-3 py-1.5 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                   selectedCategory === 'all' && !activeArticle && !activePage && !isAffiliateRoute
                     ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-extrabold shadow-2xs'
                     : 'text-slate-700 dark:text-slate-300 hover:text-red-600'
@@ -1184,12 +1185,29 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                 All Stories
               </button>
 
+              <a
+                href="/affiliated-produts"
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleOpenAffiliateStore();
+                }}
+                className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap font-extrabold ${
+                  isAffiliateRoute
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                }`}
+              >
+                <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                <span>Amazon Products</span>
+              </a>
+
               {activeCategories.map((c) => (
                 <button
+                  type="button"
                   key={c.id}
                   onClick={() => handleSelectCategory(c.name)}
-                  className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
-                    selectedCategory === c.name && !activeArticle && !activePage
+                  className={`min-h-[36px] px-3 py-1.5 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+                    selectedCategory === c.name && !activeArticle && !activePage && !isAffiliateRoute
                       ? 'bg-red-600 text-white font-extrabold shadow-2xs'
                       : 'text-slate-700 dark:text-slate-300 hover:text-red-600'
                   }`}
