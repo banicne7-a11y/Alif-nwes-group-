@@ -294,6 +294,8 @@ export interface AffiliateProduct {
   originalPrice?: string;
   badgeText?: string;
   asin?: string;
+  rating?: number;
+  reviewCount?: number;
   isFeatured?: boolean;
   status: 'published' | 'draft';
   clicks: number;

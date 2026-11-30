@@ -73,6 +73,8 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
   const [price, setPrice] = useState('');
   const [originalPrice, setOriginalPrice] = useState('');
   const [badgeText, setBadgeText] = useState('');
+  const [ratingInput, setRatingInput] = useState('');
+  const [reviewCountInput, setReviewCountInput] = useState('');
   const [description, setDescription] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [isFeatured, setIsFeatured] = useState(false);
@@ -129,6 +131,8 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
     setPrice('');
     setOriginalPrice('');
     setBadgeText('');
+    setRatingInput('');
+    setReviewCountInput('');
     setDescription('');
     setImageUrl('');
     setIsFeatured(false);
@@ -151,6 +155,10 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
     setPrice(item.price || '');
     setOriginalPrice(item.originalPrice || '');
     setBadgeText(item.badgeText || '');
+    setRatingInput(item.rating !== undefined && item.rating > 0 ? String(item.rating) : '');
+    setReviewCountInput(
+      item.reviewCount !== undefined && item.reviewCount > 0 ? String(item.reviewCount) : ''
+    );
     setDescription(item.description || '');
     setImageUrl(item.imageUrl || '');
     setIsFeatured(!!item.isFeatured);
@@ -194,6 +202,11 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
       return;
     }
 
+    const parsedRating = ratingInput.trim() ? Number.parseFloat(ratingInput) : undefined;
+    const parsedReviews = reviewCountInput.trim()
+      ? Number.parseInt(reviewCountInput.replace(/[^0-9]/g, ''), 10)
+      : undefined;
+
     db.saveAffiliateProduct({
       id: editingId || undefined,
       title: title.trim(),
@@ -204,6 +217,14 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
       price: price.trim(),
       originalPrice: originalPrice.trim(),
       badgeText: badgeText.trim(),
+      rating:
+        parsedRating !== undefined && Number.isFinite(parsedRating)
+          ? Math.min(5, Math.max(0, Math.round(parsedRating * 10) / 10))
+          : 0,
+      reviewCount:
+        parsedReviews !== undefined && Number.isFinite(parsedReviews)
+          ? Math.max(0, parsedReviews)
+          : 0,
       description: description.trim(),
       imageUrl: imageUrl.trim(),
       isFeatured,
@@ -489,6 +510,15 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
                           {item.originalPrice}
                         </span>
                       )}
+                      {((item.rating && item.rating > 0) || (item.reviewCount && item.reviewCount > 0)) ? (
+                        <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-bold tabular-nums">
+                          <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                          {item.rating && item.rating > 0 ? item.rating.toFixed(1) : ''}
+                          {item.reviewCount && item.reviewCount > 0
+                            ? ` (${item.reviewCount.toLocaleString()} reviews)`
+                            : ''}
+                        </span>
+                      ) : null}
                       <span className="text-slate-400 tabular-nums">
                         {(item.clicks || 0).toLocaleString()} {(item.clicks || 0) === 1 ? 'click' : 'clicks'}
                       </span>
@@ -764,6 +794,71 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
                     placeholder="e.g. Editor's Pick"
                     className="min-h-[44px] w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
                   />
+                </div>
+              </div>
+
+              {/* Amazon Review Stars & Review Count */}
+              <div className="p-3.5 rounded-xl border border-amber-200/80 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Star className="w-4 h-4 fill-amber-400 text-amber-500" />
+                    <span>Amazon Review Stars &amp; Total Reviews</span>
+                  </label>
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3, 4, 5].map((starVal) => {
+                      const curr = Number.parseFloat(ratingInput || '0') || 0;
+                      return (
+                        <button
+                          key={starVal}
+                          type="button"
+                          onClick={() => setRatingInput(String(starVal))}
+                          title={`Set ${starVal} stars`}
+                          className="p-1 cursor-pointer hover:scale-110 transition-transform"
+                        >
+                          <Star
+                            className={`w-4 h-4 ${
+                              curr >= starVal
+                                ? 'fill-amber-400 text-amber-500'
+                                : 'text-slate-300 dark:text-slate-600'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block">
+                      Star Rating (0.0 – 5.0)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="5"
+                      value={ratingInput}
+                      onChange={(e) => setRatingInput(e.target.value)}
+                      placeholder="যেমন: 4.8"
+                      className="min-h-[42px] w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block">
+                      Total Reviews Count (কতটি রিভিউ আছে)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="10000000"
+                      value={reviewCountInput}
+                      onChange={(e) => setReviewCountInput(e.target.value)}
+                      placeholder="যেমন: 1250"
+                      className="min-h-[42px] w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
+                    />
+                  </div>
                 </div>
               </div>
 

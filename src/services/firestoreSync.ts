@@ -368,6 +368,14 @@ export function sanitizeAffiliateProduct(p: AffiliateProduct): Record<string, an
     originalPrice: trunc(p.originalPrice || '', 40),
     badgeText: trunc(p.badgeText || '', 60),
     asin: trunc(p.asin || '', 32),
+    rating:
+      p.rating !== undefined && Number.isFinite(Number(p.rating))
+        ? Math.min(5, Math.max(0, Math.round(Number(p.rating) * 10) / 10))
+        : undefined,
+    reviewCount:
+      p.reviewCount !== undefined && Number.isFinite(Number(p.reviewCount))
+        ? Math.min(10000000, Math.max(0, Math.round(Number(p.reviewCount))))
+        : undefined,
     isFeatured: !!p.isFeatured,
     status: p.status === 'draft' ? 'draft' : 'published',
     clicks: Math.max(0, Number(p.clicks) || 0),
@@ -672,6 +680,14 @@ class FirestoreSyncService {
             originalPrice: raw.originalPrice || '',
             badgeText: raw.badgeText || '',
             asin: raw.asin || '',
+            rating:
+              raw.rating !== undefined && Number.isFinite(Number(raw.rating))
+                ? Math.min(5, Math.max(0, Number(raw.rating)))
+                : undefined,
+            reviewCount:
+              raw.reviewCount !== undefined && Number.isFinite(Number(raw.reviewCount))
+                ? Math.max(0, Math.round(Number(raw.reviewCount)))
+                : undefined,
             isFeatured: !!raw.isFeatured,
             status: raw.status === 'draft' ? 'draft' : 'published',
             clicks: Number(raw.clicks) || 0,

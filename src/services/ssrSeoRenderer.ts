@@ -102,6 +102,14 @@ function readBool(fields: Record<string, any> | undefined, key: string, fallback
   return fallback;
 }
 
+function readNum(fields: Record<string, any> | undefined, key: string): number {
+  const val = fields?.[key];
+  if (!val) return 0;
+  if (val.doubleValue !== undefined) return Number(val.doubleValue) || 0;
+  if (val.integerValue !== undefined) return Number(val.integerValue) || 0;
+  return 0;
+}
+
 function cleanStrayLeadingHash(raw: string): string {
   return String(raw || '').replace(/^#{1,4}(?=[A-Z\u0980-\u09FF][a-zA-Z\u0980-\u09FF\s,.'’-]{15,})/gm, '');
 }
@@ -755,6 +763,8 @@ async function fetchPublishedAffiliateProducts(): Promise<
     category: string;
     brand: string;
     asin: string;
+    rating: number;
+    reviewCount: number;
   }>
 > {
   try {
@@ -781,6 +791,8 @@ async function fetchPublishedAffiliateProducts(): Promise<
         category: readStr(f, 'category'),
         brand: readStr(f, 'brand'),
         asin: readStr(f, 'asin'),
+        rating: readNum(f, 'rating'),
+        reviewCount: readNum(f, 'reviewCount'),
       }))
       .filter((x) => Boolean(x.title && x.amazonUrl));
   } catch {
@@ -1031,6 +1043,16 @@ export async function injectSeoIntoHtml(
               url: matchedProduct.amazonUrl,
             }
           : undefined,
+        aggregateRating:
+          matchedProduct.rating > 0 && matchedProduct.reviewCount > 0
+            ? {
+                '@type': 'AggregateRating',
+                ratingValue: matchedProduct.rating.toFixed(1),
+                reviewCount: Math.round(matchedProduct.reviewCount),
+                bestRating: '5',
+                worstRating: '1',
+              }
+            : undefined,
       };
       html = html.replace(
         /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,

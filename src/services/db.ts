@@ -2776,6 +2776,14 @@ class DatabaseService {
       originalPrice: (productData.originalPrice || '').trim(),
       badgeText: (productData.badgeText || '').trim(),
       asin: (productData.asin || '').trim().toUpperCase(),
+      rating:
+        productData.rating !== undefined && Number.isFinite(Number(productData.rating))
+          ? Math.min(5, Math.max(0, Math.round(Number(productData.rating) * 10) / 10))
+          : undefined,
+      reviewCount:
+        productData.reviewCount !== undefined && Number.isFinite(Number(productData.reviewCount))
+          ? Math.min(10000000, Math.max(0, Math.round(Number(productData.reviewCount))))
+          : undefined,
       isFeatured: !!productData.isFeatured,
       status: productData.status === 'draft' ? 'draft' : 'published',
       clicks: Math.max(0, Number(productData.clicks) || 0),

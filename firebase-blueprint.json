@@ -272,6 +272,8 @@
         "originalPrice": { "type": "string", "maxLength": 40 },
         "badgeText": { "type": "string", "maxLength": 60 },
         "asin": { "type": "string", "maxLength": 32 },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
         "isFeatured": { "type": "boolean" },
         "status": { "type": "string", "enum": ["published", "draft"] },
         "clicks": { "type": "number" },

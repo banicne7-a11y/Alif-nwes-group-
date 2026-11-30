@@ -220,6 +220,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'title', 'description', 'amazonUrl', 'imageUrl', 'category',
           'brand', 'price', 'originalPrice', 'badgeText', 'asin',
+          'rating', 'reviewCount',
           'isFeatured', 'status', 'clicks', 'sortOrder', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -234,6 +235,8 @@ service cloud.firestore {
         && (!('originalPrice' in data) || (data.originalPrice is string && data.originalPrice.size() <= 40))
         && (!('badgeText' in data) || (data.badgeText is string && data.badgeText.size() <= 60))
         && (!('asin' in data) || (data.asin is string && data.asin.size() <= 32))
+        && (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5))
+        && (!('reviewCount' in data) || (data.reviewCount is number && data.reviewCount >= 0 && data.reviewCount <= 10000000))
         && (!('clicks' in data) || (data.clicks is number && data.clicks >= 0));
     }
 

@@ -13,6 +13,7 @@ import {
   Tag,
   ShieldCheck,
   Sparkles,
+  Star,
 } from 'lucide-react';
 import { AffiliateProduct } from '../../types';
 import { db } from '../../services/db';
@@ -66,6 +67,68 @@ const ProductCardImage: React.FC<{ src?: string; alt: string; className?: string
       onError={() => setFailed(true)}
       className={`w-full h-full object-contain p-4 group-hover:scale-103 transition-transform duration-300 ${className}`}
     />
+  );
+};
+
+const RatingStarsRow: React.FC<{
+  rating?: number;
+  reviewCount?: number;
+  size?: 'sm' | 'md';
+}> = ({ rating, reviewCount, size = 'sm' }) => {
+  const cleanRating =
+    rating !== undefined && Number.isFinite(Number(rating)) && Number(rating) > 0
+      ? Math.min(5, Math.max(0, Number(rating)))
+      : 0;
+  const cleanCount =
+    reviewCount !== undefined && Number.isFinite(Number(reviewCount)) && Number(reviewCount) > 0
+      ? Math.round(Number(reviewCount))
+      : 0;
+
+  if (cleanRating <= 0 && cleanCount <= 0) return null;
+
+  const starCls = size === 'md' ? 'w-4 h-4' : 'w-3.5 h-3.5';
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <div
+        className="flex items-center gap-0.5"
+        aria-label={cleanRating > 0 ? `${cleanRating.toFixed(1)} out of 5 stars` : 'Customer reviews'}
+      >
+        {[1, 2, 3, 4, 5].map((starIdx) => {
+          const fillRatio = cleanRating > 0 ? Math.min(1, Math.max(0, cleanRating - (starIdx - 1))) : 0;
+          const widthCls =
+            fillRatio >= 0.75 ? 'w-full' : fillRatio >= 0.25 ? 'w-1/2' : 'w-0';
+          return (
+            <span key={starIdx} className={`relative inline-block ${starCls}`}>
+              <Star className={`${starCls} text-slate-300 dark:text-slate-600`} />
+              {fillRatio >= 0.25 && (
+                <span className={`absolute inset-y-0 left-0 overflow-hidden ${widthCls}`}>
+                  <Star className={`${starCls} fill-amber-400 text-amber-500`} />
+                </span>
+              )}
+            </span>
+          );
+        })}
+      </div>
+      {cleanRating > 0 && (
+        <span
+          className={`${
+            size === 'md' ? 'text-xs' : 'text-[11px]'
+          } font-extrabold text-slate-900 dark:text-white tabular-nums`}
+        >
+          {cleanRating.toFixed(1)}
+        </span>
+      )}
+      {cleanCount > 0 && (
+        <span
+          className={`${
+            size === 'md' ? 'text-xs' : 'text-[11px]'
+          } font-semibold text-slate-500 dark:text-slate-400 tabular-nums`}
+        >
+          ({cleanCount.toLocaleString()} {cleanCount === 1 ? 'review' : 'reviews'})
+        </span>
+      )}
+    </div>
   );
 };
 
@@ -346,6 +409,12 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
                 <h1 className="font-['Playfair_Display',Georgia,serif] text-2xl sm:text-3xl font-extrabold leading-[1.2] text-slate-950 dark:text-white">
                   {activeProduct.title}
                 </h1>
+
+                <RatingStarsRow
+                  rating={activeProduct.rating}
+                  reviewCount={activeProduct.reviewCount}
+                  size="md"
+                />
 
                 {activeProduct.asin && (
                   <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
@@ -789,6 +858,12 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
                         {product.title}
                       </a>
                     </h2>
+
+                    <RatingStarsRow
+                      rating={product.rating}
+                      reviewCount={product.reviewCount}
+                      size="sm"
+                    />
 
                     {product.description && (
                       <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3">
