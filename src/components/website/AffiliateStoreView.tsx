@@ -24,6 +24,258 @@ import {
   getAffiliateProductPath,
 } from '../../utils/affiliateUrl';
 import { toast } from '../../services/toast';
+import firebaseConfig from '../../../firebase-applet-config.json';
+
+function readRestStr(fields: Record<string, any> | undefined, key: string): string {
+  return fields?.[key]?.stringValue ? String(fields[key].stringValue) : '';
+}
+
+function readRestNum(fields: Record<string, any> | undefined, key: string): number {
+  const val = fields?.[key];
+  if (!val) return 0;
+  if (val.doubleValue !== undefined) return Number(val.doubleValue) || 0;
+  if (val.integerValue !== undefined) return Number(val.integerValue) || 0;
+  return 0;
+}
+
+function readRestBool(fields: Record<string, any> | undefined, key: string): boolean {
+  return Boolean(fields?.[key]?.booleanValue);
+}
+
+async function fetchPublishedAffiliatesViaRest(): Promise<AffiliateProduct[]> {
+  try {
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const apiKey = firebaseConfig.apiKey;
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents:runQuery?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'affiliate_products' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+          limit: 60,
+        },
+      }),
+    });
+    if (!res.ok) return [];
+    const rows: any[] = await res.json();
+    return rows
+      .filter((r) => r && r.document && r.document.fields)
+      .map((r) => {
+        const f = r.document.fields as Record<string, any>;
+        const ratingNum = readRestNum(f, 'rating');
+        const reviewNum = readRestNum(f, 'reviewCount');
+        const docName: string = String(r.document.name || '');
+        const fallbackId = docName.split('/').pop() || '';
+        return {
+          id: readRestStr(f, 'id') || fallbackId,
+          title: readRestStr(f, 'title') || 'Amazon Product',
+          description: readRestStr(f, 'description'),
+          amazonUrl: readRestStr(f, 'amazonUrl'),
+          imageUrl: readRestStr(f, 'imageUrl'),
+          category: readRestStr(f, 'category') || 'Recommended Gear',
+          brand: readRestStr(f, 'brand'),
+          price: readRestStr(f, 'price'),
+          originalPrice: readRestStr(f, 'originalPrice'),
+          badgeText: readRestStr(f, 'badgeText'),
+          asin: readRestStr(f, 'asin'),
+          rating: ratingNum > 0 ? Math.min(5, ratingNum) : undefined,
+          reviewCount: reviewNum > 0 ? Math.round(reviewNum) : undefined,
+          isFeatured: readRestBool(f, 'isFeatured'),
+          status: 'published' as const,
+          clicks: Math.max(0, Math.round(readRestNum(f, 'clicks'))),
+          sortOrder: readRestNum(f, 'sortOrder'),
+          createdAt: readRestStr(f, 'createdAt'),
+          updatedAt: readRestStr(f, 'updatedAt'),
+        };
+      })
+      .filter((p) => Boolean(p.id && p.amazonUrl));
+  } catch {
+    return [];
+  }
+}
+
+function stripMarkdownPreview(raw: string): string {
+  return String(raw || '')
+    .replace(/\[([^\]\n]+)\]\([^)]+\)/g, '$1')
+    .replace(/^\|(?:\s*:?-{2,}:?\s*\|)+\s*$/gm, ' ')
+    .replace(/\|/g, ' ')
+    .replace(/#{1,6}\s*/g, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function renderInlineMarkdownNodes(text: string): React.ReactNode[] {
+  const parts: React.ReactNode[] = [];
+  const regex = /(\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+  let lastIndex = 0;
+  let m: RegExpExecArray | null;
+  let keyIdx = 0;
+  while ((m = regex.exec(text)) !== null) {
+    if (m.index > lastIndex) {
+      parts.push(text.slice(lastIndex, m.index));
+    }
+    const token = m[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      parts.push(
+        <strong key={`b-${keyIdx++}`} className="font-bold text-slate-900 dark:text-white">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      parts.push(<em key={`i-${keyIdx++}`}>{token.slice(1, -1)}</em>);
+    }
+    lastIndex = regex.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts.length > 0 ? parts : [text];
+}
+
+const isMdTableLine = (line: string) => {
+  const t = line.trim();
+  return t.startsWith('|') && t.endsWith('|') && t.indexOf('|', 1) !== -1;
+};
+
+const isMdTableSep = (line: string) => /^\|(?:\s*:?-{2,}:?\s*\|)+\s*$/.test(line.trim());
+
+const parseMdTableRow = (line: string): string[] =>
+  line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim());
+
+const ProductMarkdownDetails: React.FC<{ content: string }> = ({ content }) => {
+  const blocks = String(content || '')
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .split(/\n\s*\n+/)
+    .filter(Boolean);
+
+  if (blocks.length === 0) return null;
+
+  return (
+    <div className="space-y-4 text-sm sm:text-[15px] text-slate-700 dark:text-slate-300 leading-relaxed">
+      {blocks.map((block, bIdx) => {
+        const lines = block
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (lines.length === 0) return null;
+
+        // Markdown table
+        if (lines.length >= 2 && lines.every(isMdTableLine)) {
+          const dataRows = lines.filter((l) => !isMdTableSep(l)).map(parseMdTableRow);
+          if (dataRows.length === 0) return null;
+          const [head, ...body] = dataRows;
+          return (
+            <div
+              key={bIdx}
+              className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 my-4"
+            >
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700">
+                    {head.map((cell, ci) => (
+                      <th
+                        key={ci}
+                        className="px-4 py-2.5 font-extrabold text-slate-900 dark:text-white"
+                      >
+                        {renderInlineMarkdownNodes(cell)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                {body.length > 0 && (
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {body.map((row, ri) => (
+                      <tr key={ri} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                        {row.map((cell, ci) => (
+                          <td key={ci} className="px-4 py-2.5 text-slate-700 dark:text-slate-300">
+                            {renderInlineMarkdownNodes(cell)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                )}
+              </table>
+            </div>
+          );
+        }
+
+        // Heading lines + optional trailing lines inside same block
+        const firstHeadingMatch = lines[0].match(/^(#{1,4})\s+(.+)$/);
+        if (firstHeadingMatch) {
+          const restLines = lines.slice(1);
+          const headingText = firstHeadingMatch[2].replace(/\*\*/g, '').trim();
+          return (
+            <div key={bIdx} className="space-y-2.5 pt-2">
+              <h3 className="font-['Playfair_Display',Georgia,serif] text-lg font-extrabold text-slate-950 dark:text-white">
+                {headingText}
+              </h3>
+              {restLines.length > 0 && <ProductMarkdownDetails content={restLines.join('\n\n')} />}
+            </div>
+          );
+        }
+
+        // Bullet or numbered lists
+        if (lines.every((l) => /^([-*•]\s+|\d+[.)]\s+)/.test(l))) {
+          const ordered = /^\d+[.)]\s+/.test(lines[0]);
+          const ListTag = ordered ? 'ol' : 'ul';
+          return (
+            <ListTag
+              key={bIdx}
+              className={`${
+                ordered ? 'list-decimal' : 'list-disc'
+              } pl-5 space-y-1.5 text-slate-700 dark:text-slate-300`}
+            >
+              {lines.map((line, li) => (
+                <li key={li}>
+                  {renderInlineMarkdownNodes(line.replace(/^([-*•]\s+|\d+[.)]\s+)/, '').trim())}
+                </li>
+              ))}
+            </ListTag>
+          );
+        }
+
+        // Blockquote
+        if (lines.every((l) => l.startsWith('> '))) {
+          return (
+            <blockquote
+              key={bIdx}
+              className="border-l-4 border-amber-500 pl-4 py-1 italic text-slate-600 dark:text-slate-300"
+            >
+              {renderInlineMarkdownNodes(lines.map((l) => l.slice(2).trim()).join(' '))}
+            </blockquote>
+          );
+        }
+
+        return (
+          <p key={bIdx}>
+            {renderInlineMarkdownNodes(lines.join(' '))}
+          </p>
+        );
+      })}
+    </div>
+  );
+};
 
 interface AffiliateStoreViewProps {
   products: AffiliateProduct[];
@@ -145,19 +397,8 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [waitingInitialSync, setWaitingInitialSync] = useState<boolean>(
-    Boolean(selectedProductSlug && products.length === 0)
-  );
-
-  useEffect(() => {
-    if (!selectedProductSlug || products.length > 0) {
-      setWaitingInitialSync(false);
-      return;
-    }
-    setWaitingInitialSync(true);
-    const timer = window.setTimeout(() => setWaitingInitialSync(false), 2600);
-    return () => window.clearTimeout(timer);
-  }, [selectedProductSlug, products.length]);
+  const [restChecked, setRestChecked] = useState<boolean>(false);
+  const [syncTimedOut, setSyncTimedOut] = useState<boolean>(false);
 
   const publishedProducts = products.filter((p) => p.status === 'published');
 
@@ -165,6 +406,41 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
     ? findAffiliateProductByParam(publishedProducts, selectedProductSlug) ||
       (isAdminAuthenticated ? findAffiliateProductByParam(products, selectedProductSlug) : undefined)
     : undefined;
+
+  useEffect(() => {
+    if (activeProduct) {
+      setRestChecked(true);
+      setSyncTimedOut(true);
+      return;
+    }
+
+    let cancelled = false;
+    setRestChecked(false);
+    setSyncTimedOut(false);
+
+    fetchPublishedAffiliatesViaRest().then((fetched) => {
+      if (cancelled) return;
+      if (fetched.length > 0) {
+        db.mergeAffiliateProductsFromRest(fetched);
+      }
+      setRestChecked(true);
+    });
+
+    const safetyTimer = window.setTimeout(() => {
+      if (!cancelled) setSyncTimedOut(true);
+    }, 8000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(safetyTimer);
+    };
+  }, [selectedProductSlug, Boolean(activeProduct)]);
+
+  const waitingInitialSync = Boolean(
+    selectedProductSlug &&
+      !activeProduct &&
+      (!restChecked || (!db.isAffiliateSyncReady() && !syncTimedOut))
+  );
 
   const categories = [
     'All',
@@ -292,10 +568,7 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
     const shareUrl = getAbsoluteUrl(detailPath);
     const targetHref = buildAmazonAffiliateUrl(activeProduct.amazonUrl, amazonAffiliateTag);
     const savingsPct = calculateSavingsPercent(activeProduct.price, activeProduct.originalPrice);
-    const descriptionParagraphs = (activeProduct.description || '')
-      .split(/\n+/)
-      .map((line) => line.trim())
-      .filter(Boolean);
+    const cleanShareExcerpt = stripMarkdownPreview(activeProduct.description || '');
 
     const relatedProducts = publishedProducts
       .filter((p) => p.id !== activeProduct.id)
@@ -475,7 +748,7 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
                         key: `detail-${activeProduct.id}`,
                         title: activeProduct.title,
                         text:
-                          activeProduct.description ||
+                          cleanShareExcerpt ||
                           `Check out ${activeProduct.title} on Alif News 24`,
                         path: detailPath,
                       })
@@ -555,12 +828,8 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
                 <span>Product Details &amp; Editorial Overview</span>
               </h2>
 
-              {descriptionParagraphs.length > 0 ? (
-                <div className="space-y-3 text-sm sm:text-[15px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                  {descriptionParagraphs.map((para, idx) => (
-                    <p key={idx}>{para}</p>
-                  ))}
-                </div>
+              {activeProduct.description?.trim() ? (
+                <ProductMarkdownDetails content={activeProduct.description} />
               ) : (
                 <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
                   {activeProduct.title} is handpicked by the Alif News 24 editorial desk under{' '}
@@ -867,7 +1136,7 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
 
                     {product.description && (
                       <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3">
-                        {product.description}
+                        {stripMarkdownPreview(product.description)}
                       </p>
                     )}
                   </div>

@@ -1,4 +1,5 @@
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+import { getAffiliateProductPath } from '../utils/affiliateUrl.js';
 
 interface SitemapUrlItem {
   loc: string;
@@ -88,6 +89,7 @@ type SitemapDataPayload = {
   countryEditions: SitemapUrlItem[];
   categories: SitemapUrlItem[];
   pages: SitemapUrlItem[];
+  affiliateProducts: SitemapUrlItem[];
   enableImageSitemap: boolean;
   siteName: string;
 };
@@ -108,10 +110,11 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
   let postFields: Array<Record<string, any>>;
   let catFields: Array<Record<string, any>>;
   let pageFields: Array<Record<string, any>>;
+  let affiliateFields: Array<Record<string, any>>;
   let settingsFields: Record<string, any> | undefined;
 
   try {
-    [postFields, catFields, pageFields, settingsFields] = await Promise.all([
+    [postFields, catFields, pageFields, affiliateFields, settingsFields] = await Promise.all([
       runFirestoreQuery({
         from: [{ collectionId: 'posts' }],
         where: {
@@ -137,6 +140,17 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
           },
         },
         limit: 100,
+      }).catch(() => []),
+      runFirestoreQuery({
+        from: [{ collectionId: 'affiliate_products' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'published' },
+          },
+        },
+        limit: 200,
       }).catch(() => []),
       fetchPublicSiteSettingsFields().catch(() => undefined),
     ]);
@@ -250,11 +264,38 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
       priority: '0.6',
     }));
 
+  const affiliateProducts: SitemapUrlItem[] = affiliateFields
+    .map<SitemapUrlItem | null>((f) => {
+      const id = readStringField(f, 'id');
+      const title = readStringField(f, 'title');
+      if (!id || !title) return null;
+      const productPath = getAffiliateProductPath({ id, title });
+      const updated = readStringField(f, 'updatedAt') || readStringField(f, 'createdAt');
+      const rawImage = readStringField(f, 'imageUrl').trim();
+      const imageUrl =
+        rawImage && !rawImage.startsWith('data:')
+          ? rawImage.startsWith('/')
+            ? `${cleanBase}${rawImage}`
+            : rawImage
+          : '';
+      return {
+        loc: `${cleanBase}${productPath}`,
+        lastmod: toIsoDate(updated),
+        changefreq: 'weekly',
+        priority: '0.7',
+        title,
+        imageUrl,
+        imageCaption: title,
+      };
+    })
+    .filter((item): item is SitemapUrlItem => item !== null);
+
   const payload: SitemapDataPayload = {
     posts,
     countryEditions,
     categories,
     pages,
+    affiliateProducts,
     enableImageSitemap,
     siteName,
   };
@@ -268,7 +309,8 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
 export async function generateStandardSitemapXml(baseUrl: string): Promise<string> {
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const today = new Date().toISOString().slice(0, 10);
-  const { posts, countryEditions, categories, pages, enableImageSitemap } = await fetchLiveSitemapData(cleanBase);
+  const { posts, countryEditions, categories, pages, affiliateProducts, enableImageSitemap } =
+    await fetchLiveSitemapData(cleanBase);
 
   const urls: SitemapUrlItem[] = [
     {
@@ -279,12 +321,13 @@ export async function generateStandardSitemapXml(baseUrl: string): Promise<strin
     },
     {
       loc: `${cleanBase}/affiliated-produts`,
-      lastmod: today,
+      lastmod: affiliateProducts[0]?.lastmod || today,
       changefreq: 'daily',
       priority: '0.8',
     },
     ...countryEditions,
     ...posts,
+    ...affiliateProducts,
     ...categories,
     ...pages,
   ];

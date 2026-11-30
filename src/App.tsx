@@ -181,15 +181,65 @@ export default function App() {
         if (route.productSlug) {
           const matchedProduct = findAffiliateProductByParam(db.getAffiliateProducts(), route.productSlug);
           if (matchedProduct) {
+            const plainDesc = (matchedProduct.description || '')
+              .replace(/\[([^\]\n]+)\]\([^)]+\)/g, '$1')
+              .replace(/^\|(?:\s*:?-{2,}:?\s*\|)+\s*$/gm, ' ')
+              .replace(/\|/g, ' ')
+              .replace(/#{1,6}\s*/g, '')
+              .replace(/\*\*([^*]+)\*\*/g, '$1')
+              .replace(/\*([^*]+)\*/g, '$1')
+              .replace(/^\s*[-*•]\s+/gm, '')
+              .replace(/\s+/g, ' ')
+              .trim();
+            const cleanMetaDesc =
+              plainDesc.length > 160
+                ? `${plainDesc.slice(0, 159).trim()}…`
+                : plainDesc ||
+                  `Recommended ${matchedProduct.category} pick on Alif News 24. View full product details and verified Amazon listing.`;
+            const canonicalUrl = `${origin}${getAffiliateProductPath(matchedProduct)}`;
+            const numericPrice = (matchedProduct.price || '').replace(/[^0-9.]/g, '');
+            const ratingNum = Number(matchedProduct.rating || 0);
+            const reviewNum = Math.round(Number(matchedProduct.reviewCount || 0));
+            const productJsonLd: Record<string, any> = {
+              '@context': 'https://schema.org',
+              '@type': 'Product',
+              name: matchedProduct.title,
+              description: cleanMetaDesc,
+              image: matchedProduct.imageUrl?.startsWith('/')
+                ? `${origin}${matchedProduct.imageUrl}`
+                : matchedProduct.imageUrl || undefined,
+              sku: matchedProduct.asin || matchedProduct.id,
+              brand: matchedProduct.brand ? { '@type': 'Brand', name: matchedProduct.brand } : undefined,
+              category: matchedProduct.category,
+              url: canonicalUrl,
+              offers: numericPrice
+                ? {
+                    '@type': 'Offer',
+                    price: numericPrice,
+                    priceCurrency: 'USD',
+                    availability: 'https://schema.org/InStock',
+                    url: matchedProduct.amazonUrl,
+                  }
+                : undefined,
+              aggregateRating:
+                ratingNum > 0 && reviewNum > 0
+                  ? {
+                      '@type': 'AggregateRating',
+                      ratingValue: ratingNum.toFixed(1),
+                      reviewCount: reviewNum,
+                      bestRating: '5',
+                      worstRating: '1',
+                    }
+                  : undefined,
+            };
             updatePageSeo({
               title: `${matchedProduct.title}${matchedProduct.price ? ` (${matchedProduct.price})` : ''}`,
-              description:
-                matchedProduct.description ||
-                `Recommended ${matchedProduct.category} pick on Alif News 24. View full product details and verified Amazon listing.`,
+              description: cleanMetaDesc,
               ogImage: matchedProduct.imageUrl || undefined,
-              canonicalUrl: `${origin}${getAffiliateProductPath(matchedProduct)}`,
+              canonicalUrl,
+              jsonLd: productJsonLd,
             });
-          } else {
+          } else if (db.isAffiliateSyncReady()) {
             updatePageSeo({
               title: 'Recommended Amazon Product Details',
               description:

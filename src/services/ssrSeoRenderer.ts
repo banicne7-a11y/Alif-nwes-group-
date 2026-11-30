@@ -76,6 +76,33 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function serializeSafeJsonForHtml(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function stripMarkdownForMeta(raw: string, maxLen = 160): string {
+  const plain = String(raw || '')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+    .replace(/\[([^\]\n]+)\]\([^)]+\)/g, '$1')
+    .replace(/^\|(?:\s*:?-{2,}:?\s*\|)+\s*$/gm, ' ')
+    .replace(/\|/g, ' ')
+    .replace(/#{1,6}\s*/g, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!plain || plain.length <= maxLen) return plain;
+  const sliced = plain.slice(0, maxLen - 1);
+  const lastSpace = sliced.lastIndexOf(' ');
+  return `${(lastSpace > maxLen * 0.6 ? sliced.slice(0, lastSpace) : sliced).trim()}…`;
+}
+
 function renderSafeInlineHtml(raw: string): string {
   const escaped = escapeHtml(raw);
   return escaped
@@ -760,11 +787,18 @@ async function fetchPublishedAffiliateProducts(): Promise<
     imageUrl: string;
     price: string;
     originalPrice: string;
+    badgeText: string;
     category: string;
     brand: string;
     asin: string;
-    rating: number;
-    reviewCount: number;
+    rating?: number;
+    reviewCount?: number;
+    isFeatured: boolean;
+    status: 'published';
+    clicks: number;
+    sortOrder: number;
+    createdAt: string;
+    updatedAt: string;
   }>
 > {
   try {
@@ -780,20 +814,31 @@ async function fetchPublishedAffiliateProducts(): Promise<
       limit: 60,
     });
     return docs
-      .map((f) => ({
-        id: readStr(f, 'id'),
-        title: readStr(f, 'title'),
-        description: readStr(f, 'description'),
-        amazonUrl: readStr(f, 'amazonUrl'),
-        imageUrl: readStr(f, 'imageUrl'),
-        price: readStr(f, 'price'),
-        originalPrice: readStr(f, 'originalPrice'),
-        category: readStr(f, 'category'),
-        brand: readStr(f, 'brand'),
-        asin: readStr(f, 'asin'),
-        rating: readNum(f, 'rating'),
-        reviewCount: readNum(f, 'reviewCount'),
-      }))
+      .map((f) => {
+        const ratingVal = readNum(f, 'rating');
+        const reviewVal = readNum(f, 'reviewCount');
+        return {
+          id: readStr(f, 'id'),
+          title: readStr(f, 'title'),
+          description: readStr(f, 'description'),
+          amazonUrl: readStr(f, 'amazonUrl'),
+          imageUrl: readStr(f, 'imageUrl'),
+          price: readStr(f, 'price'),
+          originalPrice: readStr(f, 'originalPrice'),
+          badgeText: readStr(f, 'badgeText'),
+          category: readStr(f, 'category') || 'Recommended Gear',
+          brand: readStr(f, 'brand'),
+          asin: readStr(f, 'asin'),
+          rating: ratingVal > 0 ? Math.min(5, ratingVal) : undefined,
+          reviewCount: reviewVal > 0 ? Math.round(reviewVal) : undefined,
+          isFeatured: readBool(f, 'isFeatured', false),
+          status: 'published' as const,
+          clicks: Math.max(0, Math.round(readNum(f, 'clicks'))),
+          sortOrder: readNum(f, 'sortOrder'),
+          createdAt: readStr(f, 'createdAt'),
+          updatedAt: readStr(f, 'updatedAt'),
+        };
+      })
       .filter((x) => Boolean(x.title && x.amazonUrl));
   } catch {
     return [];
@@ -993,12 +1038,19 @@ export async function injectSeoIntoHtml(
       ? findAffiliateProductByParam(affiliateItems, options.slug)
       : undefined;
 
+    if (affiliateItems.length > 0) {
+      const ssrStateScript = `<script id="alif-ssr-state" type="application/json">${serializeSafeJsonForHtml({
+        affiliateProducts: affiliateItems,
+      })}</script>`;
+      html = html.replace(/<\/head>/i, `    ${ssrStateScript}\n  </head>`);
+    }
+
     if (matchedProduct) {
       const productPath = getAffiliateProductPath(matchedProduct);
       const canonicalUrl = `${cleanBase}${productPath}`;
       const prodTitle = `${matchedProduct.title}${matchedProduct.price ? ` (${matchedProduct.price})` : ''} ${siteCfg.titleSeparator} ${siteCfg.siteName}`;
-      const prodDesc =
-        matchedProduct.description ||
+      const prodMetaDesc =
+        stripMarkdownForMeta(matchedProduct.description, 160) ||
         `Recommended ${matchedProduct.category} product on ${siteCfg.siteName}. View full details and verified Amazon listing.`;
       const prodOgImage = resolveAbsoluteSocialImage(
         matchedProduct.imageUrl,
@@ -1009,11 +1061,11 @@ export async function injectSeoIntoHtml(
       html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(prodTitle)}</title>`);
       html = html.replace(
         /<meta\s+name="description"[^>]*>/i,
-        `<meta name="description" content="${escapeHtml(prodDesc)}" />`
+        `<meta name="description" content="${escapeHtml(prodMetaDesc)}" />`
       );
       html = injectSocialMetaTags(html, {
         title: matchedProduct.title,
-        description: prodDesc,
+        description: prodMetaDesc,
         canonicalUrl,
         ogImage: prodOgImage,
         ogType: 'product',
@@ -1022,11 +1074,13 @@ export async function injectSeoIntoHtml(
       });
 
       const numericPrice = (matchedProduct.price || '').replace(/[^0-9.]/g, '');
+      const ratingNum = Number(matchedProduct.rating || 0);
+      const reviewNum = Math.round(Number(matchedProduct.reviewCount || 0));
       const productJsonLd = {
         '@context': 'https://schema.org',
         '@type': 'Product',
         name: matchedProduct.title,
-        description: prodDesc,
+        description: prodMetaDesc,
         image: prodOgImage,
         sku: matchedProduct.asin || matchedProduct.id,
         brand: matchedProduct.brand
@@ -1044,11 +1098,11 @@ export async function injectSeoIntoHtml(
             }
           : undefined,
         aggregateRating:
-          matchedProduct.rating > 0 && matchedProduct.reviewCount > 0
+          ratingNum > 0 && reviewNum > 0
             ? {
                 '@type': 'AggregateRating',
-                ratingValue: matchedProduct.rating.toFixed(1),
-                reviewCount: Math.round(matchedProduct.reviewCount),
+                ratingValue: ratingNum.toFixed(1),
+                reviewCount: reviewNum,
                 bestRating: '5',
                 worstRating: '1',
               }
@@ -1059,26 +1113,56 @@ export async function injectSeoIntoHtml(
         `<script type="application/ld+json">\n    ${JSON.stringify(productJsonLd)}\n    </script>`
       );
 
+      const formattedProdHtml =
+        formatPlainTextHtml(matchedProduct.description, matchedProduct.title) ||
+        `<p>${escapeHtml(prodMetaDesc)}</p>`;
+      const ratingLine =
+        ratingNum > 0 || reviewNum > 0
+          ? `<p style="font-size:14px;font-weight:700;color:#b45309;margin:8px 0;">${
+              ratingNum > 0 ? `★ ${ratingNum.toFixed(1)} / 5` : 'Customer Reviews'
+            }${reviewNum > 0 ? ` (${reviewNum.toLocaleString()} reviews)` : ''}</p>`
+          : '';
+      const prodImgSrc = matchedProduct.imageUrl?.startsWith('/')
+        ? `${cleanBase}${matchedProduct.imageUrl}`
+        : matchedProduct.imageUrl;
+      const prodImgTag =
+        prodImgSrc && !prodImgSrc.startsWith('data:')
+          ? `<img src="${escapeHtml(prodImgSrc)}" alt="${escapeHtml(
+              matchedProduct.title
+            )}" style="max-width:420px;width:100%;height:auto;border-radius:12px;margin:16px 0;" />`
+          : '';
+
       const prodBody = `
       <div id="root">
-        <main style="max-width:860px;margin:40px auto;padding:0 20px;font-family:Georgia,serif;color:#0f172a;line-height:1.6;">
+        <main style="max-width:860px;margin:40px auto;padding:0 20px;font-family:Georgia,serif;color:#0f172a;line-height:1.65;">
           <p style="font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#b45309;font-weight:700;">${escapeHtml(
             matchedProduct.category
           )}${matchedProduct.brand ? ` · ${escapeHtml(matchedProduct.brand)}` : ''}</p>
           <h1 style="font-size:32px;line-height:1.25;margin:8px 0 12px;">${escapeHtml(
             matchedProduct.title
           )}</h1>
+          ${ratingLine}
           ${
             matchedProduct.price
               ? `<p style="font-size:22px;font-weight:800;color:#0f172a;margin:8px 0;">${escapeHtml(
                   matchedProduct.price
-                )}</p>`
+                )}${
+                  matchedProduct.originalPrice
+                    ? ` <span style="font-size:14px;color:#64748b;text-decoration:line-through;">${escapeHtml(
+                        matchedProduct.originalPrice
+                      )}</span>`
+                    : ''
+                }</p>`
               : ''
           }
-          <p style="color:#334155;margin:16px 0;">${escapeHtml(prodDesc)}</p>
-          <p><a href="${escapeHtml(
+          ${prodImgTag}
+          <div style="color:#334155;margin:20px 0;">${formattedProdHtml}</div>
+          <p style="margin:24px 0;"><a href="${escapeHtml(
             matchedProduct.amazonUrl
-          )}" rel="nofollow sponsored noopener noreferrer">Buy / View on Amazon</a></p>
+          )}" rel="nofollow sponsored noopener noreferrer" style="display:inline-block;padding:12px 22px;background:#f59e0b;color:#0f172a;font-weight:800;border-radius:10px;text-decoration:none;">Buy / View on Amazon</a></p>
+          <p style="font-size:12px;color:#64748b;">Affiliate Disclosure: As an Amazon Associate, ${escapeHtml(
+            siteCfg.siteName
+          )} earns from qualifying purchases.</p>
         </main>
       </div>`;
 
@@ -1134,7 +1218,7 @@ export async function injectSeoIntoHtml(
           )}" style="font-weight:700;color:#0f172a;text-decoration:none;">${escapeHtml(item.title)}</a>${
             item.price ? ` — <span>${escapeHtml(item.price)}</span>` : ''
           }<p style="margin:4px 0;color:#475569;font-size:14px;">${escapeHtml(
-            item.description
+            stripMarkdownForMeta(item.description, 200)
           )}</p><a href="${escapeHtml(
             item.amazonUrl
           )}" rel="nofollow sponsored noopener noreferrer">View on Amazon</a></li>`

@@ -1371,6 +1371,8 @@ class DatabaseService {
   private isSyncingPolicyPages = false;
   private remotePostsLoaded = false;
   private remoteCatsLoaded = false;
+  private remoteAffiliateLoaded = false;
+  private hasSsrAffiliateSeed = false;
   private static readonly CATEGORY_COLORS = [
     '#0284C7',
     '#6366F1',
@@ -1443,9 +1445,17 @@ class DatabaseService {
         this.state.comments = comments;
         this.save();
       },
-      onAffiliateProductsUpdate: (products) => {
-        this.state.affiliateProducts = products;
-        this.save();
+      onAffiliateProductsUpdate: (products, firestoreInitialized) => {
+        if (firestoreInitialized) {
+          this.remoteAffiliateLoaded = true;
+        }
+        if (products.length > 0 || !this.hasSsrAffiliateSeed) {
+          this.state.affiliateProducts = products;
+          this.save();
+        } else if (firestoreInitialized && products.length === 0 && this.hasSsrAffiliateSeed) {
+          // Keep SSR items until any REST verification settles unless admin explicitly deleted
+          this.notifyListeners();
+        }
       },
       onPublicSettingsUpdate: (updates) => {
         this.state.settings = { ...this.state.settings, ...updates };
@@ -1507,7 +1517,41 @@ class DatabaseService {
     });
   }
 
+  private readSsrAffiliateProducts(): AffiliateProduct[] {
+    if (typeof document === 'undefined') return [];
+    try {
+      const el = document.getElementById('alif-ssr-state');
+      if (!el?.textContent) return [];
+      const parsed = JSON.parse(el.textContent);
+      if (Array.isArray(parsed?.affiliateProducts)) {
+        return parsed.affiliateProducts.filter(
+          (x: any) => x && typeof x.title === 'string' && typeof x.amazonUrl === 'string'
+        );
+      }
+    } catch {
+      // Ignore malformed SSR JSON
+    }
+    return [];
+  }
+
+  private mergeAffiliateLists(existing: AffiliateProduct[], incoming: AffiliateProduct[]): AffiliateProduct[] {
+    if (incoming.length === 0) return existing;
+    const map = new Map<string, AffiliateProduct>();
+    for (const item of existing) {
+      if (item?.id) map.set(item.id, item);
+    }
+    for (const item of incoming) {
+      if (item?.id) map.set(item.id, { ...map.get(item.id), ...item });
+    }
+    return Array.from(map.values());
+  }
+
   private loadFromStorage(): DatabaseState {
+    const ssrAffiliates = this.readSsrAffiliateProducts();
+    if (ssrAffiliates.length > 0) {
+      this.hasSsrAffiliateSeed = true;
+    }
+
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
@@ -1532,9 +1576,8 @@ class DatabaseService {
         if (parsed.settings && (!parsed.settings.googleAnalyticsId || parsed.settings.googleAnalyticsId === 'G-AN24820921')) {
           parsed.settings.googleAnalyticsId = 'G-VDEL10JT6W';
         }
-        if (!Array.isArray(parsed.affiliateProducts)) {
-          parsed.affiliateProducts = [];
-        }
+        const storedAff = Array.isArray(parsed.affiliateProducts) ? parsed.affiliateProducts : [];
+        parsed.affiliateProducts = this.mergeAffiliateLists(storedAff, ssrAffiliates);
         return parsed;
       }
     } catch (e) {
@@ -1557,7 +1600,7 @@ class DatabaseService {
       backups: initialBackups,
       currentUser: initialUsers[0],
       footerConfig: initialFooterConfig,
-      affiliateProducts: [],
+      affiliateProducts: ssrAffiliates,
     };
   }
 
@@ -2734,6 +2777,17 @@ class DatabaseService {
   // -------------------------
   // Amazon Affiliate Products
   // -------------------------
+  public isAffiliateSyncReady(): boolean {
+    return this.remoteAffiliateLoaded;
+  }
+
+  public mergeAffiliateProductsFromRest(products: AffiliateProduct[]): void {
+    if (!Array.isArray(products) || products.length === 0) return;
+    this.state.affiliateProducts = this.mergeAffiliateLists(this.getAffiliateProducts(), products);
+    this.remoteAffiliateLoaded = true;
+    this.save();
+  }
+
   public getAffiliateProducts(): AffiliateProduct[] {
     return Array.isArray(this.state.affiliateProducts) ? this.state.affiliateProducts : [];
   }

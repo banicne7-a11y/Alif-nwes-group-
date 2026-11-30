@@ -702,7 +702,7 @@ class FirestoreSyncService {
           }
           return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
         });
-        cb.onAffiliateProductsUpdate(products, this.isRemoteConfigInitialized || !snap.empty);
+        cb.onAffiliateProductsUpdate(products, true);
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'affiliate_products');
