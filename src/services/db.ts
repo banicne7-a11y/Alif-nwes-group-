@@ -1282,7 +1282,7 @@ const initialSettings: SystemSettings = {
   smtpPort: '587',
   smtpUser: 'alifsheenshopping@gmail.com',
   smtpSecure: true,
-  robotsTxt: 'User-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\nSitemap: https://www.official1.online/sitemap.xml\nSitemap: https://www.official1.online/google-news-sitemap.xml',
+  robotsTxt: 'User-agent: *\nAllow: /\nAllow: /api/media\nAllow: /media/\nDisallow: /admin/\nDisallow: /api/\nSitemap: https://www.official1.online/sitemap.xml\nSitemap: https://www.official1.online/google-news-sitemap.xml',
   sitemapAutoPing: true,
   backupDaily: true,
   backupTime: '02:00 UTC',
@@ -1461,6 +1461,14 @@ class DatabaseService {
         this.state.settings = { ...this.state.settings, ...updates };
         if (this.state.settings.siteUrl === 'https://alifnews24.com') {
           this.state.settings.siteUrl = 'https://www.official1.online';
+          this.state.settings.robotsTxt = initialSettings.robotsTxt;
+        }
+        if (
+          this.state.settings.robotsTxt &&
+          (this.state.settings.robotsTxt.includes('alifnews24.com') ||
+            (this.state.settings.robotsTxt.includes('/api/') &&
+              !this.state.settings.robotsTxt.includes('Allow: /api/media')))
+        ) {
           this.state.settings.robotsTxt = initialSettings.robotsTxt;
         }
         if (!this.state.settings.googleAnalyticsId || this.state.settings.googleAnalyticsId === 'G-AN24820921') {

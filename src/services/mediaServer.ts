@@ -8,7 +8,9 @@ export type ResolvedMediaAsset =
 const SAFE_MEDIA_ID = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export async function resolveMediaAsset(rawId: string): Promise<ResolvedMediaAsset> {
-  const mediaId = String(rawId || '').trim();
+  const mediaId = String(rawId || '')
+    .trim()
+    .replace(/\.(?:jpg|jpeg|png|webp|gif)$/i, '');
   if (!SAFE_MEDIA_ID.test(mediaId)) {
     return { kind: 'not_found' };
   }

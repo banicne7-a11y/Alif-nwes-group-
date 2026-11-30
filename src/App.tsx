@@ -200,14 +200,19 @@ export default function App() {
             const numericPrice = (matchedProduct.price || '').replace(/[^0-9.]/g, '');
             const ratingNum = Number(matchedProduct.rating || 0);
             const reviewNum = Math.round(Number(matchedProduct.reviewCount || 0));
+            const rawProductImg = matchedProduct.imageUrl || '';
+            const apiMediaMatch = rawProductImg.match(/^(?:https?:\/\/[^/]+)?\/api\/media\?id=([a-zA-Z0-9_-]+)/i);
+            const resolvedProductImg = apiMediaMatch?.[1]
+              ? `${origin}/media/${encodeURIComponent(apiMediaMatch[1])}.jpg`
+              : rawProductImg.startsWith('/')
+              ? `${origin}${rawProductImg}`
+              : rawProductImg || undefined;
             const productJsonLd: Record<string, any> = {
               '@context': 'https://schema.org',
               '@type': 'Product',
               name: matchedProduct.title,
               description: cleanMetaDesc,
-              image: matchedProduct.imageUrl?.startsWith('/')
-                ? `${origin}${matchedProduct.imageUrl}`
-                : matchedProduct.imageUrl || undefined,
+              image: resolvedProductImg,
               sku: matchedProduct.asin || matchedProduct.id,
               brand: matchedProduct.brand ? { '@type': 'Brand', name: matchedProduct.brand } : undefined,
               category: matchedProduct.category,

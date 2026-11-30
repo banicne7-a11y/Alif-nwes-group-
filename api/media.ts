@@ -1,13 +1,18 @@
 import { resolveMediaAsset } from '../src/services/mediaServer.js';
 
 export default async function handler(req: any, res: any) {
-  const rawId = req.query?.id;
-  const mediaId = Array.isArray(rawId) ? rawId[0] : String(rawId || '');
+  const rawQueryId = req.query?.id;
+  let mediaId = Array.isArray(rawQueryId) ? rawQueryId[0] : String(rawQueryId || '');
+  if (!mediaId && typeof req.url === 'string') {
+    const pathMatch = req.url.split('?')[0].match(/\/media\/([^/]+)$/i);
+    if (pathMatch?.[1]) mediaId = decodeURIComponent(pathMatch[1]);
+  }
   const resolved = await resolveMediaAsset(mediaId);
 
   if (resolved.kind === 'binary') {
     res.setHeader('Content-Type', resolved.contentType);
     res.setHeader('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
+    res.setHeader('X-Robots-Tag', 'all');
     res.statusCode = 200;
     res.end(resolved.buffer);
     return;

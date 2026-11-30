@@ -81,11 +81,15 @@
       "destination": "/api/render?type=redirect"
     },
     {
+      "source": "/media/:id",
+      "destination": "/api/media?id=:id"
+    },
+    {
       "source": "/product/:path*",
       "destination": "/api/render?type=redirect"
     },
     {
-      "source": "/((?!api/|index\\.html).*)",
+      "source": "/((?!api/|media/|index\\.html).*)",
       "destination": "/index.html"
     }
   ]

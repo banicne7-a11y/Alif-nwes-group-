@@ -100,11 +100,13 @@ app.get('/api/geo', (req, res) => {
 // -------------------------------------------------------------
 // Media Asset Endpoint (serves uploaded gallery images stored in Firestore)
 // -------------------------------------------------------------
-app.get('/api/media', async (req, res) => {
-  const resolved = await resolveMediaAsset(String(req.query?.id || ''));
+app.get(['/api/media', '/media/:id'], async (req, res) => {
+  const mediaId = String(req.params?.id || req.query?.id || '');
+  const resolved = await resolveMediaAsset(mediaId);
   if (resolved.kind === 'binary') {
     res.setHeader('Content-Type', resolved.contentType);
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Robots-Tag', 'all');
     return res.status(200).send(resolved.buffer);
   }
   if (resolved.kind === 'redirect') {

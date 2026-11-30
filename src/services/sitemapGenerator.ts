@@ -12,6 +12,16 @@ interface SitemapUrlItem {
   imageCaption?: string;
 }
 
+function toPublicMediaUrl(rawImage: string, cleanBase: string): string {
+  const trimmed = String(rawImage || '').trim();
+  if (!trimmed || trimmed.startsWith('data:')) return '';
+  const apiMatch = trimmed.match(/^(?:https?:\/\/[^/]+)?\/api\/media\?id=([a-zA-Z0-9_-]+)/i);
+  if (apiMatch?.[1]) {
+    return `${cleanBase}/media/${encodeURIComponent(apiMatch[1])}.jpg`;
+  }
+  return trimmed.startsWith('/') ? `${cleanBase}${trimmed}` : trimmed;
+}
+
 function escapeXml(str: string): string {
   return String(str || '')
     .replace(/&/g, '&amp;')
@@ -187,12 +197,7 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
       const updated = readStringField(f, 'updatedAt') || readStringField(f, 'publishedAt');
       const published = readStringField(f, 'publishedAt') || readStringField(f, 'createdAt') || updated;
       const rawImage = readStringField(f, 'featuredImage').trim();
-      const imageUrl =
-        rawImage && !rawImage.startsWith('data:')
-          ? rawImage.startsWith('/')
-            ? `${cleanBase}${rawImage}`
-            : rawImage
-          : '';
+      const imageUrl = toPublicMediaUrl(rawImage, cleanBase);
       const imageCaption = readStringField(seoFields, 'featuredImageAlt') || readStringField(f, 'title') || slug;
 
       return {
@@ -272,12 +277,7 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
       const productPath = getAffiliateProductPath({ id, title });
       const updated = readStringField(f, 'updatedAt') || readStringField(f, 'createdAt');
       const rawImage = readStringField(f, 'imageUrl').trim();
-      const imageUrl =
-        rawImage && !rawImage.startsWith('data:')
-          ? rawImage.startsWith('/')
-            ? `${cleanBase}${rawImage}`
-            : rawImage
-          : '';
+      const imageUrl = toPublicMediaUrl(rawImage, cleanBase);
       return {
         loc: `${cleanBase}${productPath}`,
         lastmod: toIsoDate(updated),
@@ -386,12 +386,45 @@ export function generateRobotsTxt(baseUrl: string): string {
   return `User-agent: *
 Allow: /
 Allow: /api/media
+Allow: /media/
 Disallow: /admin/
 Disallow: /api/
 
 Sitemap: ${cleanBase}/sitemap.xml
 Sitemap: ${cleanBase}/google-news-sitemap.xml
 `;
+}
+
+function normalizeRobotsTxt(raw: string, cleanBase: string): string {
+  let out = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!out) return generateRobotsTxt(cleanBase);
+
+  // Repair glued directives lacking newlines (e.g., "User-agent: *Allow: /Disallow: /admin/")
+  out = out.replace(/([^\n])((?:User-agent|Allow|Disallow|Sitemap|Crawl-delay):)/gi, '$1\n$2');
+  // Replace stale placeholder domain
+  out = out.replace(/https?:\/\/(?:www\.)?alifnews24\.com/gi, cleanBase);
+
+  const lines = out
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const hasAllowApiMedia = lines.some((l) => /^Allow:\s*\/api\/media/i.test(l));
+  const hasAllowMedia = lines.some((l) => /^Allow:\s*\/media\/?/i.test(l));
+  const normalizedLines: string[] = [];
+  for (const line of lines) {
+    if (/^Disallow:\s*\/api\//i.test(line)) {
+      if (!hasAllowApiMedia) normalizedLines.push('Allow: /api/media');
+      if (!hasAllowMedia) normalizedLines.push('Allow: /media/');
+    }
+    normalizedLines.push(line);
+  }
+
+  let result = normalizedLines.join('\n');
+  if (!/sitemap:/i.test(result)) {
+    result += `\n\nSitemap: ${cleanBase}/sitemap.xml\nSitemap: ${cleanBase}/google-news-sitemap.xml`;
+  }
+  return `${result}\n`;
 }
 
 let cachedRobotsTxt: { expiresAt: number; value: string } | null = null;
@@ -407,10 +440,7 @@ export async function generateDynamicRobotsTxt(baseUrl: string): Promise<string>
     const fields = await fetchPublicSiteSettingsFields();
     const customRobots = readStringField(fields, 'robotsTxt').trim();
     if (customRobots) {
-      let normalized = customRobots;
-      if (!/sitemap:/i.test(normalized)) {
-        normalized += `\n\nSitemap: ${cleanBase}/sitemap.xml\nSitemap: ${cleanBase}/google-news-sitemap.xml\n`;
-      }
+      const normalized = normalizeRobotsTxt(customRobots, cleanBase);
       cachedRobotsTxt = { expiresAt: now + 5 * 60 * 1000, value: normalized };
       return normalized;
     }

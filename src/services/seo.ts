@@ -259,7 +259,20 @@ export function updatePageSeo(options: {
   }
   canonicalLink.href = currentUrl;
 
-  const resolvedOgImage = options.ogImage || rankSeo?.defaultOgImage;
+  const rawOgImage = options.ogImage || rankSeo?.defaultOgImage;
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://www.official1.online';
+  let resolvedOgImage = rawOgImage;
+  if (resolvedOgImage) {
+    const mediaMatch = resolvedOgImage.match(/^(?:https?:\/\/[^/]+)?\/api\/media\?id=([a-zA-Z0-9_-]+)/i);
+    if (mediaMatch?.[1]) {
+      resolvedOgImage = `${origin}/media/${encodeURIComponent(mediaMatch[1])}.jpg`;
+    } else if (resolvedOgImage.startsWith('/')) {
+      resolvedOgImage = `${origin}${resolvedOgImage}`;
+    }
+  }
   const resolvedOgTitle = options.ogTitle || options.title || rankSeo?.defaultOgTitle || fullTitle;
   const resolvedOgDesc = options.ogDescription || desc;
 

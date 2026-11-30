@@ -668,6 +668,10 @@ const COUNTRY_META: Record<string, { label: string; title: string; desc: string 
 
 function resolveAbsoluteSocialImage(rawImg: string, cleanBase: string, fallbackImg?: string): string {
   const trimmed = String(rawImg || '').trim();
+  const apiMatch = trimmed.match(/^(?:https?:\/\/[^/]+)?\/api\/media\?id=([a-zA-Z0-9_-]+)/i);
+  if (apiMatch?.[1]) {
+    return `${cleanBase}/media/${encodeURIComponent(apiMatch[1])}.jpg`;
+  }
   const abs = trimmed.startsWith('/') ? `${cleanBase}${trimmed}` : trimmed;
   if (abs && !abs.startsWith('data:')) {
     return abs;
@@ -1122,15 +1126,15 @@ export async function injectSeoIntoHtml(
               ratingNum > 0 ? `★ ${ratingNum.toFixed(1)} / 5` : 'Customer Reviews'
             }${reviewNum > 0 ? ` (${reviewNum.toLocaleString()} reviews)` : ''}</p>`
           : '';
-      const prodImgSrc = matchedProduct.imageUrl?.startsWith('/')
-        ? `${cleanBase}${matchedProduct.imageUrl}`
-        : matchedProduct.imageUrl;
-      const prodImgTag =
-        prodImgSrc && !prodImgSrc.startsWith('data:')
-          ? `<img src="${escapeHtml(prodImgSrc)}" alt="${escapeHtml(
-              matchedProduct.title
-            )}" style="max-width:420px;width:100%;height:auto;border-radius:12px;margin:16px 0;" />`
+      const prodImgSrc =
+        matchedProduct.imageUrl && !matchedProduct.imageUrl.startsWith('data:')
+          ? prodOgImage
           : '';
+      const prodImgTag = prodImgSrc
+        ? `<img src="${escapeHtml(prodImgSrc)}" alt="${escapeHtml(
+            matchedProduct.title
+          )}" style="max-width:420px;width:100%;height:auto;border-radius:12px;margin:16px 0;" />`
+        : '';
 
       const prodBody = `
       <div id="root">
