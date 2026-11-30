@@ -147,6 +147,9 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
   const [isGeneratingSeo, setIsGeneratingSeo] = useState(false);
   const [expressSeoOpen, setExpressSeoOpen] = useState(true);
   const [expressChecklistOpen, setExpressChecklistOpen] = useState(false);
+  const [highlightedSeoTarget, setHighlightedSeoTarget] = useState<string | null>(null);
+  const [keywordLocatorOpen, setKeywordLocatorOpen] = useState<boolean>(false);
+  const [keywordReplaceText, setKeywordReplaceText] = useState<string>('');
 
   // External / Reference Link & Inline Toolbar Link Inserter state
   const [externalLinkLabel, setExternalLinkLabel] = useState('');
@@ -226,6 +229,69 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
 
   const expressTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const paragraphTextareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const headingInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const blockContainerRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const expressFocusRef = useRef<HTMLInputElement | null>(null);
+  const expressSeoTitleRef = useRef<HTMLInputElement | null>(null);
+  const expressMetaDescRef = useRef<HTMLTextAreaElement | null>(null);
+  const expressSlugRef = useRef<HTMLInputElement | null>(null);
+  const expressAltInputRef = useRef<HTMLInputElement | null>(null);
+  const expressTagInputRef = useRef<HTMLInputElement | null>(null);
+  const expressFeaturedRef = useRef<HTMLDivElement | null>(null);
+  const expressExternalUrlRef = useRef<HTMLInputElement | null>(null);
+
+  const studioFocusRef = useRef<HTMLInputElement | null>(null);
+  const studioSecondaryRef = useRef<HTMLInputElement | null>(null);
+  const studioSeoTitleRef = useRef<HTMLInputElement | null>(null);
+  const studioMetaDescRef = useRef<HTMLTextAreaElement | null>(null);
+  const studioSlugRef = useRef<HTMLInputElement | null>(null);
+  const studioAltInputRef = useRef<HTMLInputElement | null>(null);
+  const studioFeaturedRef = useRef<HTMLDivElement | null>(null);
+  const studioExternalUrlRef = useRef<HTMLInputElement | null>(null);
+  const subtitleInputRef = useRef<HTMLInputElement | null>(null);
+
+  const triggerSeoHighlight = (targetKey: string) => {
+    setHighlightedSeoTarget(targetKey);
+    if (highlightTimerRef.current) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedSeoTarget(null);
+    }, 3500);
+  };
+
+  const focusAndHighlightTarget = (
+    targetKey: string,
+    getEl: () => HTMLElement | null | undefined,
+    toastMsg?: string,
+    selection?: { start: number; end: number }
+  ) => {
+    triggerSeoHighlight(targetKey);
+    if (toastMsg) toast.info(toastMsg);
+    window.setTimeout(() => {
+      const el = getEl();
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      try {
+        el.focus({ preventScroll: true });
+      } catch {
+        // Non-focusable container
+      }
+      if (
+        selection &&
+        (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) &&
+        typeof el.setSelectionRange === 'function'
+      ) {
+        try {
+          el.setSelectionRange(selection.start, selection.end);
+        } catch {
+          // Ignore unsupported input types
+        }
+      }
+    }, 90);
+  };
 
   const applyFormatToTextarea = (
     textarea: HTMLTextAreaElement | null,
@@ -442,6 +508,487 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
     db.getPosts(),
     5
   );
+
+  interface KeywordOccurrenceItem {
+    id: string;
+    source: 'express' | 'block';
+    blockId?: string;
+    blockType?: EditorBlock['type'];
+    blockLabel: string;
+    start: number;
+    end: number;
+    matchedText: string;
+    snippet: string;
+  }
+
+  const keywordOccurrences = React.useMemo<KeywordOccurrenceItem[]>(() => {
+    const kw = seoFocusKeyword.trim();
+    if (!kw) return [];
+    const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'gi');
+    const items: KeywordOccurrenceItem[] = [];
+
+    const buildSnippet = (text: string, start: number, end: number) => {
+      const s = Math.max(0, start - 36);
+      const e = Math.min(text.length, end + 36);
+      const prefix = s > 0 ? '...' : '';
+      const suffix = e < text.length ? '...' : '';
+      return `${prefix}${text.slice(s, e).replace(/\s+/g, ' ').trim()}${suffix}`;
+    };
+
+    if (expressMode) {
+      const text = expressBodyText || '';
+      let match: RegExpExecArray | null;
+      let idx = 0;
+      while ((match = regex.exec(text)) !== null) {
+        if (match[0].length === 0) break;
+        const start = match.index;
+        const end = start + match[0].length;
+        items.push({
+          id: `occ-exp-${idx++}-${start}`,
+          source: 'express',
+          blockLabel: 'Body Text',
+          start,
+          end,
+          matchedText: match[0],
+          snippet: buildSnippet(text, start, end),
+        });
+      }
+    } else {
+      blocks.forEach((b, bIdx) => {
+        if (b.type !== 'paragraph' && b.type !== 'heading' && b.type !== 'quote' && b.type !== 'callout') {
+          return;
+        }
+        const text = typeof b.content === 'string' ? b.content : '';
+        if (!text) return;
+        regex.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        let idx = 0;
+        const label =
+          b.type === 'heading'
+            ? `Heading #${bIdx + 1}`
+            : b.type === 'quote'
+            ? `Quote #${bIdx + 1}`
+            : b.type === 'callout'
+            ? `Callout #${bIdx + 1}`
+            : `Paragraph #${bIdx + 1}`;
+        while ((match = regex.exec(text)) !== null) {
+          if (match[0].length === 0) break;
+          const start = match.index;
+          const end = start + match[0].length;
+          items.push({
+            id: `occ-${b.id}-${idx++}-${start}`,
+            source: 'block',
+            blockId: b.id,
+            blockType: b.type,
+            blockLabel: label,
+            start,
+            end,
+            matchedText: match[0],
+            snippet: buildSnippet(text, start, end),
+          });
+        }
+      });
+    }
+
+    return items;
+  }, [seoFocusKeyword, expressMode, expressBodyText, blocks]);
+
+  const handleJumpToOccurrence = (occ: KeywordOccurrenceItem) => {
+    if (occ.source === 'express') {
+      focusAndHighlightTarget(
+        'express-body',
+        () => expressTextareaRef.current,
+        `📍 "${occ.matchedText}" এখানে ব্যবহার হয়েছে (সিলেক্ট করা হলো)`,
+        { start: occ.start, end: occ.end }
+      );
+      return;
+    }
+
+    if (occ.blockId) {
+      const bId = occ.blockId;
+      focusAndHighlightTarget(
+        `block-${bId}`,
+        () =>
+          (occ.blockType === 'heading'
+            ? headingInputRefs.current[bId]
+            : paragraphTextareaRefs.current[bId]) || blockContainerRefs.current[bId],
+        `📍 ${occ.blockLabel}-এ "${occ.matchedText}" পাওয়া গেছে`,
+        { start: occ.start, end: occ.end }
+      );
+    }
+  };
+
+  const handleReplaceSingleOccurrence = (occ: KeywordOccurrenceItem, replacementRaw: string) => {
+    const replacement = replacementRaw.trim();
+    const applyReplaceAt = (text: string): string => {
+      const slice = text.slice(occ.start, occ.end);
+      let next: string;
+      if (slice.toLowerCase() === occ.matchedText.toLowerCase()) {
+        next = text.slice(0, occ.start) + replacement + text.slice(occ.end);
+      } else {
+        const escaped = occ.matchedText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        next = text.replace(new RegExp(escaped, 'i'), replacement);
+      }
+      if (!replacement) {
+        next = next.replace(/ {2,}/g, ' ').replace(/ ([.,!?;:])/g, '$1');
+      }
+      return next;
+    };
+
+    if (occ.source === 'express') {
+      const nextText = applyReplaceAt(expressBodyText || '');
+      handleExpressBodyChange(nextText);
+    } else if (occ.blockId) {
+      const targetBlock = blocks.find((b) => b.id === occ.blockId);
+      if (targetBlock && typeof targetBlock.content === 'string') {
+        handleUpdateBlock(occ.blockId, { content: applyReplaceAt(targetBlock.content) });
+      }
+    }
+
+    toast.success(
+      replacement
+        ? `✏️ "${occ.matchedText}" বদলে "${replacement}" করা হয়েছে!`
+        : `✂️ অতিরিক্ত "${occ.matchedText}" সরানো হয়েছে!`
+    );
+  };
+
+  const handleJumpToSeoCheck = (checkId: string) => {
+    const kw = seoFocusKeyword.trim();
+
+    if (expressMode) {
+      setExpressSeoOpen(true);
+      switch (checkId) {
+        case 'kw-title':
+        case 'title-kw-start':
+        case 'title-power':
+        case 'title-number': {
+          if (checkId === 'kw-title' && !kw) {
+            focusAndHighlightTarget(
+              'focus-kw',
+              () => expressFocusRef.current,
+              '⚠️ আগে Focus Keyword ঘরে আপনার মূল কিওয়ার্ড লিখুন।'
+            );
+          } else {
+            focusAndHighlightTarget(
+              'seo-title',
+              () => expressSeoTitleRef.current,
+              '📍 সমস্যা এখানে: SEO Title-এ কিওয়ার্ড বা সংখ্যা/পাওয়ার ওয়ার্ড ঠিক করুন।'
+            );
+          }
+          break;
+        }
+        case 'kw-meta-desc':
+          focusAndHighlightTarget(
+            'meta-desc',
+            () => expressMetaDescRef.current,
+            '📍 সমস্যা এখানে: Meta Description-এ ১২০–১৬০ অক্ষর ও Focus Keyword দিন।'
+          );
+          break;
+        case 'kw-slug':
+        case 'short-url':
+          focusAndHighlightTarget(
+            'slug',
+            () => expressSlugRef.current,
+            '📍 সমস্যা এখানে: URL Slug ছোট রাখুন এবং কিওয়ার্ড যোগ করুন।'
+          );
+          break;
+        case 'kw-intro':
+          focusAndHighlightTarget(
+            'express-body',
+            () => expressTextareaRef.current,
+            '📍 সমস্যা এখানে: খবরের প্রথম প্যারায় Focus Keyword ব্যবহার করুন।',
+            { start: 0, end: Math.min((expressBodyText || '').length, 140) }
+          );
+          break;
+        case 'kw-body':
+        case 'word-count':
+        case 'kw-subheading':
+        case 'content-headings':
+          focusAndHighlightTarget(
+            'express-body',
+            () => expressTextareaRef.current,
+            checkId === 'kw-subheading' || checkId === 'content-headings'
+              ? '📍 সমস্যা এখানে: লেখার ভেতরে ## দিয়ে H2 হেডলাইন ও কিওয়ার্ড যোগ করুন।'
+              : checkId === 'word-count'
+              ? '📍 সমস্যা এখানে: খবরের শব্দসংখ্যা বাড়িয়ে অন্তত ৩৫০+ শব্দ করুন।'
+              : '📍 সমস্যা এখানে: মূল লেখার ভেতরে Focus Keyword যোগ করুন।'
+          );
+          break;
+        case 'content-paragraphs': {
+          const text = expressBodyText || '';
+          const parts = text.split(/\n\s*\n/);
+          let offset = 0;
+          let longRange: { start: number; end: number } | undefined;
+          for (const part of parts) {
+            const wc = part.trim().split(/\s+/).filter(Boolean).length;
+            if (wc > 120) {
+              longRange = { start: offset, end: offset + part.length };
+              break;
+            }
+            offset += part.length + 2;
+          }
+          focusAndHighlightTarget(
+            'express-body',
+            () => expressTextareaRef.current,
+            longRange
+              ? '📍 এই প্যারাগ্রাফটি ১২০+ শব্দের বেশি লম্বা — মাঝে Enter দিয়ে ছোট প্যারাগ্রাফে ভাগ করুন।'
+              : '📍 বড় প্যারাগ্রাফগুলো Enter দিয়ে ছোট ২-৩ লাইনের প্যারায় ভাগ করুন।',
+            longRange
+          );
+          break;
+        }
+        case 'kw-density': {
+          if (rankAudit.stats.keywordDensity > 2.6 && keywordOccurrences.length > 0) {
+            setExpressChecklistOpen(true);
+            setKeywordLocatorOpen(true);
+            toast.info(
+              `📍 "${seoFocusKeyword}" মোট ${keywordOccurrences.length} বার আছে — নিচের লিস্ট থেকে 📍 দেখুন বা ✏️ বদলান চাপুন!`
+            );
+          } else if (!kw) {
+            focusAndHighlightTarget(
+              'focus-kw',
+              () => expressFocusRef.current,
+              '⚠️ আগে Focus Keyword সেট করুন।'
+            );
+          } else {
+            focusAndHighlightTarget(
+              'express-body',
+              () => expressTextareaRef.current,
+              '📍 কিওয়ার্ড ঘনত্ব কম (০.৫%-এর নিচে) — লেখার মাঝে আরও ১-২ বার কিওয়ার্ড ব্যবহার করুন।'
+            );
+          }
+          break;
+        }
+        case 'kw-alt':
+          focusAndHighlightTarget(
+            'alt-text',
+            () => expressAltInputRef.current,
+            '📍 সমস্যা এখানে: Image Alt Text ঘরে ছবির বিবরণ ও কিওয়ার্ড লিখুন।'
+          );
+          break;
+        case 'content-media':
+          focusAndHighlightTarget(
+            'featured-visual',
+            () => expressFeaturedRef.current,
+            '📍 সমস্যা এখানে: খবরে Featured Image বা ছবি যুক্ত করুন।'
+          );
+          break;
+        case 'internal-links':
+          setExpressChecklistOpen(true);
+          toast.info('📍 নিচের "Internal Link Suggestions" থেকে + Link বাটনে চাপুন!');
+          break;
+        case 'external-links':
+          setExpressChecklistOpen(true);
+          focusAndHighlightTarget(
+            'external-link',
+            () => expressExternalUrlRef.current,
+            '📍 সমস্যা এখানে: External Website Link ঘরে সোর্স লিংক দিয়ে + Add Source চাপুন।'
+          );
+          break;
+        case 'tags-secondary':
+          focusAndHighlightTarget(
+            'tags',
+            () => expressTagInputRef.current,
+            '📍 সমস্যা এখানে: অন্তত ৩টি News Tags যোগ করুন (বা AI Tags চাপুন)।'
+          );
+          break;
+        default:
+          focusAndHighlightTarget(
+            'focus-kw',
+            () => expressFocusRef.current,
+            '📍 এখানে তথ্য আপডেট করুন।'
+          );
+      }
+      return;
+    }
+
+    // Full Studio mode (!expressMode)
+    const textBlocks = blocks.filter(
+      (b) => b.type === 'paragraph' || b.type === 'heading' || b.type === 'quote' || b.type === 'callout'
+    );
+    const firstPara =
+      blocks.find((b) => b.type === 'paragraph' || b.type === 'callout') || textBlocks[0];
+    const headingBlock = blocks.find((b) => b.type === 'heading');
+    const longPara =
+      blocks.find(
+        (b) =>
+          b.type === 'paragraph' &&
+          typeof b.content === 'string' &&
+          b.content.trim().split(/\s+/).filter(Boolean).length > 120
+      ) ||
+      [...blocks]
+        .filter((b) => b.type === 'paragraph' && typeof b.content === 'string')
+        .sort((a, b) => String(b.content).length - String(a.content).length)[0];
+
+    switch (checkId) {
+      case 'kw-title':
+      case 'title-kw-start':
+      case 'title-power':
+      case 'title-number': {
+        setSeoActiveTab('meta');
+        if (checkId === 'kw-title' && !kw) {
+          focusAndHighlightTarget(
+            'focus-kw',
+            () => studioFocusRef.current,
+            '⚠️ আগে Focus Keyword ঘরে মূল কিওয়ার্ড লিখুন।'
+          );
+        } else {
+          focusAndHighlightTarget(
+            'seo-title',
+            () => studioSeoTitleRef.current,
+            '📍 সমস্যা এখানে: SEO Title ঘরে কিওয়ার্ড, সংখ্যা বা পাওয়ার ওয়ার্ড ঠিক করুন।'
+          );
+        }
+        break;
+      }
+      case 'kw-meta-desc':
+        setSeoActiveTab('meta');
+        focusAndHighlightTarget(
+          'meta-desc',
+          () => studioMetaDescRef.current,
+          '📍 সমস্যা এখানে: Meta Description ঘরে ১২০–১৬০ অক্ষর ও Focus Keyword দিন।'
+        );
+        break;
+      case 'kw-slug':
+      case 'short-url':
+        setSeoActiveTab('meta');
+        focusAndHighlightTarget(
+          'slug',
+          () => studioSlugRef.current,
+          '📍 সমস্যা এখানে: URL Permalink Slug ছোট রাখুন ও কিওয়ার্ড যোগ করুন।'
+        );
+        break;
+      case 'tags-secondary':
+        setSeoActiveTab('meta');
+        focusAndHighlightTarget(
+          'secondary-kw',
+          () => studioSecondaryRef.current,
+          '📍 সমস্যা এখানে: অন্তত ৩টি Tags বা Secondary Keywords যোগ করুন।'
+        );
+        break;
+      case 'kw-alt':
+        setSeoActiveTab('advanced');
+        focusAndHighlightTarget(
+          'alt-text',
+          () => studioAltInputRef.current,
+          '📍 সমস্যা এখানে: Featured Image Alt Text-এ কিওয়ার্ড সহ ছবির বিবরণ দিন।'
+        );
+        break;
+      case 'content-media':
+        focusAndHighlightTarget(
+          'featured-visual',
+          () => studioFeaturedRef.current,
+          '📍 সমস্যা এখানে: ডান পাশের Featured Cover Visual-এ ছবি যুক্ত করুন।'
+        );
+        break;
+      case 'internal-links':
+        setSeoActiveTab('advanced');
+        toast.info('📍 Links / Robots ট্যাবে "Internal Link Suggestions" থেকে + Insert চাপুন!');
+        break;
+      case 'external-links':
+        focusAndHighlightTarget(
+          'external-link',
+          () => studioExternalUrlRef.current,
+          '📍 নিচে External Website Link ঘরে সোর্স লিংক দিয়ে + Add Link চাপুন।'
+        );
+        break;
+      case 'kw-intro':
+        if (firstPara) {
+          focusAndHighlightTarget(
+            `block-${firstPara.id}`,
+            () =>
+              paragraphTextareaRefs.current[firstPara.id] ||
+              blockContainerRefs.current[firstPara.id],
+            '📍 সমস্যা এখানে: প্রথম প্যারাগ্রাফে Focus Keyword ব্যবহার করুন।'
+          );
+        }
+        break;
+      case 'kw-body':
+      case 'word-count': {
+        const targetBlock = textBlocks[textBlocks.length - 1] || firstPara;
+        if (targetBlock) {
+          focusAndHighlightTarget(
+            `block-${targetBlock.id}`,
+            () =>
+              (targetBlock.type === 'heading'
+                ? headingInputRefs.current[targetBlock.id]
+                : paragraphTextareaRefs.current[targetBlock.id]) ||
+              blockContainerRefs.current[targetBlock.id],
+            checkId === 'word-count'
+              ? '📍 সমস্যা এখানে: আরও তথ্য লিখে অন্তত ৩৫০+ শব্দ পূর্ণ করুন।'
+              : '📍 সমস্যা এখানে: মূল লেখার মধ্যে Focus Keyword যোগ করুন।'
+          );
+        }
+        break;
+      }
+      case 'kw-subheading':
+      case 'content-headings':
+        if (headingBlock) {
+          focusAndHighlightTarget(
+            `block-${headingBlock.id}`,
+            () =>
+              headingInputRefs.current[headingBlock.id] ||
+              blockContainerRefs.current[headingBlock.id],
+            '📍 সমস্যা এখানে: এই H2/H3 Heading-এ আপনার Focus Keyword ব্যবহার করুন।'
+          );
+        } else if (firstPara) {
+          focusAndHighlightTarget(
+            `block-${firstPara.id}`,
+            () => blockContainerRefs.current[firstPara.id],
+            '📍 এখনো কোনো H2 Heading নেই — উপরের বা নিচের "+ H2 Heading" বাটনে চেপে সাব-হেডলাইন যোগ করুন।'
+          );
+        } else {
+          focusAndHighlightTarget(
+            'subtitle',
+            () => subtitleInputRef.current,
+            '📍 নিচে "+ H2 Heading" চেপে সাব-হেডলাইন যোগ করুন।'
+          );
+        }
+        break;
+      case 'content-paragraphs':
+        if (longPara) {
+          focusAndHighlightTarget(
+            `block-${longPara.id}`,
+            () =>
+              paragraphTextareaRefs.current[longPara.id] ||
+              blockContainerRefs.current[longPara.id],
+            '📍 এই প্যারাগ্রাফটি অনেক বড় — ছোট ২-৩ লাইনের প্যারায় ভাগ করুন (Auto-Format বা Split ব্যবহার করতে পারেন)।'
+          );
+        }
+        break;
+      case 'kw-density':
+        if (rankAudit.stats.keywordDensity > 2.6 && keywordOccurrences.length > 0) {
+          setKeywordLocatorOpen(true);
+          toast.info(
+            `📍 "${seoFocusKeyword}" মোট ${keywordOccurrences.length} জায়গায় আছে — নিচের লিস্ট থেকে 📍 দেখুন বা ✏️ বদলান চাপুন!`
+          );
+        } else if (!kw) {
+          setSeoActiveTab('meta');
+          focusAndHighlightTarget(
+            'focus-kw',
+            () => studioFocusRef.current,
+            '⚠️ আগে Focus Keyword সেট করুন।'
+          );
+        } else if (firstPara) {
+          focusAndHighlightTarget(
+            `block-${firstPara.id}`,
+            () =>
+              paragraphTextareaRefs.current[firstPara.id] ||
+              blockContainerRefs.current[firstPara.id],
+            '📍 কিওয়ার্ড ঘনত্ব ০.৫%-এর কম — লেখায় আরও ১-২ বার Focus Keyword যোগ করুন।'
+          );
+        }
+        break;
+      default:
+        setSeoActiveTab('meta');
+        focusAndHighlightTarget(
+          'focus-kw',
+          () => studioFocusRef.current,
+          '📍 এখানে SEO তথ্য আপডেট করুন।'
+        );
+    }
+  };
 
   const handleInsertInternalLink = (sugTitle: string, sugUrl: string) => {
     const mdLink = `Related: [${sugTitle}](${sugUrl})`;
@@ -1403,7 +1950,9 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                 value={expressBodyText}
                 onChange={(e) => handleExpressBodyChange(e.target.value)}
                 placeholder="পুরো আর্টিকেল এখানে লিখুন বা Paste করুন (যেকোনো লেখা সিলেক্ট করে B চাপলে মোটা ও H2 চাপলে হেডলাইন হবে)..."
-                className="w-full p-3.5 text-sm leading-relaxed text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-sky-500 resize-y"
+                className={`w-full p-3.5 text-sm leading-relaxed text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-sky-500 resize-y transition-all ${
+                  highlightedSeoTarget === 'express-body' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                }`}
               />
               <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1">
                 <span>{wordCount} words · {readingTime} min read</span>
@@ -1466,7 +2015,12 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
               </div>
             </div>
 
-            <div>
+            <div
+              ref={expressFeaturedRef}
+              className={`rounded-xl transition-all ${
+                highlightedSeoTarget === 'featured-visual' ? 'ring-2 ring-amber-500 ring-offset-2 p-2 bg-amber-50/30' : ''
+              }`}
+            >
               <div className="flex items-center justify-between gap-2 mb-1.5">
                 <label className="text-xs font-extrabold text-slate-700">
                   ৫. ছবি (গ্যালারি আপলোড বা লিংক)
@@ -1704,11 +2258,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                     )}
                   </div>
                   <input
+                    ref={expressFocusRef}
                     type="text"
                     value={seoFocusKeyword}
                     onChange={(e) => setSeoFocusKeyword(e.target.value)}
                     placeholder="যেমন: Federal Reserve rate cut 2026"
-                    className="w-full min-h-[42px] px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-sky-500"
+                    className={`w-full min-h-[42px] px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all ${
+                      highlightedSeoTarget === 'focus-kw' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                    }`}
                   />
                 </div>
 
@@ -1725,11 +2282,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                     </span>
                   </div>
                   <input
+                    ref={expressSeoTitleRef}
                     type="text"
                     value={seoTitle}
                     onChange={(e) => setSeoTitle(e.target.value)}
                     placeholder={title || 'ফাঁকা রাখলে মূল শিরোনাম ব্যবহার হবে...'}
-                    className="w-full min-h-[42px] px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-sky-500"
+                    className={`w-full min-h-[42px] px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all ${
+                      highlightedSeoTarget === 'seo-title' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                    }`}
                   />
                 </div>
 
@@ -1746,11 +2306,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                     </span>
                   </div>
                   <textarea
+                    ref={expressMetaDescRef}
                     rows={3}
                     value={seoDescription}
                     onChange={(e) => setSeoDescription(e.target.value)}
                     placeholder="১২০–১৬০ অক্ষরের মধ্যে সংক্ষিপ্ত সারসংক্ষেপ লিখুন..."
-                    className="w-full px-3 py-2 text-xs leading-relaxed bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-sky-500"
+                    className={`w-full px-3 py-2 text-xs leading-relaxed bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-sky-500 transition-all ${
+                      highlightedSeoTarget === 'meta-desc' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                    }`}
                   />
                   <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden mt-1">
                     <div
@@ -1778,11 +2341,16 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                       <RefreshCw className="w-3 h-3" /> Generate
                     </button>
                   </div>
-                  <div className="flex items-center px-3 py-2 border border-slate-200 rounded-xl bg-slate-50 text-xs">
+                  <div
+                    className={`flex items-center px-3 py-2 border border-slate-200 rounded-xl bg-slate-50 text-xs transition-all ${
+                      highlightedSeoTarget === 'slug' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                    }`}
+                  >
                     <span className="text-slate-400 shrink-0 font-mono">
                       {isCountryEditionSlug(targetCountry) ? `/${targetCountry}/` : '/news/'}
                     </span>
                     <input
+                      ref={expressSlugRef}
                       type="text"
                       value={slug}
                       onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
@@ -1804,11 +2372,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                       Image Alt Text (Google Discover SEO)
                     </label>
                     <input
+                      ref={expressAltInputRef}
                       type="text"
                       value={featuredImageAlt}
                       onChange={(e) => setFeaturedImageAlt(e.target.value)}
                       placeholder={seoFocusKeyword ? `${seoFocusKeyword} — ${title}` : 'Describe image with keyword...'}
-                      className="w-full min-h-[40px] px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl"
+                      className={`w-full min-h-[40px] px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl transition-all ${
+                        highlightedSeoTarget === 'alt-text' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                      }`}
                     />
                   </div>
                   <label className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs cursor-pointer">
@@ -1851,12 +2422,15 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                   </div>
                   <div className="flex gap-2 mb-2">
                     <input
+                      ref={expressTagInputRef}
                       type="text"
                       value={newTagInput}
                       onChange={(e) => setNewTagInput(e.target.value)}
                       onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddTag())}
                       placeholder="tag1, tag2 লিখে Add চাপুন..."
-                      className="flex-1 min-h-[40px] px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-1 focus:ring-sky-500"
+                      className={`flex-1 min-h-[40px] px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-1 focus:ring-sky-500 transition-all ${
+                        highlightedSeoTarget === 'tags' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                      }`}
                     />
                     <button
                       type="button"
@@ -1923,16 +2497,84 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                   </button>
                   {expressChecklistOpen && (
                     <div className="p-3 space-y-3 bg-white text-[11px]">
-                      <div className="space-y-1.5 max-h-52 overflow-y-auto">
+                      <div className="space-y-1.5 max-h-64 overflow-y-auto">
                         {rankAudit.checks.map((item) => (
-                          <div key={item.id} className="flex items-start justify-between gap-2">
-                            <span className={item.passed ? 'text-slate-700 font-semibold' : 'text-slate-500'}>
-                              {item.label}
-                            </span>
-                            {item.passed ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                            ) : (
-                              <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <div key={item.id} className="space-y-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!item.passed) handleJumpToSeoCheck(item.id);
+                              }}
+                              className={`w-full text-left flex items-start justify-between gap-2 rounded-lg p-1.5 transition-colors ${
+                                !item.passed
+                                  ? 'bg-amber-50/70 hover:bg-amber-100/80 border border-amber-200/80 cursor-pointer'
+                                  : ''
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <span className={item.passed ? 'text-slate-700 font-semibold' : 'text-amber-900 font-bold'}>
+                                  {item.label}
+                                </span>
+                                {!item.passed && (
+                                  <span className="block text-[10px] font-bold text-amber-700 mt-0.5">
+                                    👆 সমস্যাটি দেখতে এখানে চাপুন
+                                  </span>
+                                )}
+                              </div>
+                              {item.passed ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                              ) : (
+                                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                              )}
+                            </button>
+
+                            {!item.passed && item.id === 'kw-density' && keywordLocatorOpen && rankAudit.stats.keywordDensity > 2.6 && (
+                              <div className="p-2.5 bg-amber-50/70 border border-amber-200 rounded-lg space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[10px] font-extrabold text-amber-900">
+                                    &ldquo;{seoFocusKeyword}&rdquo; মোট {keywordOccurrences.length} জায়গায় আছে:
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setKeywordLocatorOpen(false)}
+                                    className="text-[10px] font-bold text-slate-500 cursor-pointer"
+                                  >
+                                    বন্ধ করুন
+                                  </button>
+                                </div>
+                                <input
+                                  type="text"
+                                  value={keywordReplaceText}
+                                  onChange={(e) => setKeywordReplaceText(e.target.value)}
+                                  placeholder="বদলে যা লিখবেন (যেমন: sudden flooding)"
+                                  className="w-full px-2.5 py-1.5 text-[11px] bg-white border border-amber-300 rounded-md"
+                                />
+                                <div className="max-h-40 overflow-y-auto space-y-1.5">
+                                  {keywordOccurrences.map((occ, idx) => (
+                                    <div key={occ.id} className="p-1.5 bg-white border border-slate-200 rounded-md space-y-1">
+                                      <p className="text-[10px] text-slate-600 leading-snug">
+                                        <strong>#{idx + 1}:</strong> {occ.snippet}
+                                      </p>
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleJumpToOccurrence(occ)}
+                                          className="px-2 py-0.5 bg-slate-900 text-white rounded text-[10px] font-bold cursor-pointer"
+                                        >
+                                          📍 দেখুন
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleReplaceSingleOccurrence(occ, keywordReplaceText)}
+                                          className="px-2 py-0.5 bg-amber-600 text-white rounded text-[10px] font-bold cursor-pointer"
+                                        >
+                                          ✏️ বদলান
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
                             )}
                           </div>
                         ))}
@@ -1955,7 +2597,11 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                         </div>
                       )}
                       {/* Quick External Source Link in Mobile Checklist */}
-                      <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                      <div
+                        className={`pt-2 border-t border-slate-100 space-y-1.5 rounded-lg transition-all ${
+                          highlightedSeoTarget === 'external-link' ? 'ring-2 ring-amber-500 p-2 bg-amber-50/40' : ''
+                        }`}
+                      >
                         <p className="font-bold text-slate-800">
                           External Website Link (অন্য ওয়েবসাইটের সোর্স লিংক):
                         </p>
@@ -1968,6 +2614,7 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                         />
                         <div className="flex gap-1.5">
                           <input
+                            ref={expressExternalUrlRef}
                             type="url"
                             value={externalLinkUrl}
                             onChange={(e) => setExternalLinkUrl(e.target.value)}
@@ -2139,11 +2786,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
             />
 
             <input
+              ref={subtitleInputRef}
               type="text"
               value={subtitle}
               onChange={(e) => setSubtitle(e.target.value)}
               placeholder="Enter subheadline / deck summary..."
-              className="w-full text-sm md:text-base font-medium text-slate-600 border-none focus:outline-hidden placeholder:text-slate-300"
+              className={`w-full text-sm md:text-base font-medium text-slate-600 border-none focus:outline-hidden placeholder:text-slate-300 rounded-lg transition-all ${
+                highlightedSeoTarget === 'subtitle' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40 px-2 py-1' : ''
+              }`}
             />
 
             {/* Word count & Read time bar */}
@@ -2173,7 +2823,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
             {blocks.map((block, index) => (
               <div
                 key={block.id}
-                className="group relative bg-white p-5 rounded-2xl border border-slate-200/80 hover:border-sky-300 shadow-xs transition-all"
+                ref={(el) => {
+                  blockContainerRefs.current[block.id] = el;
+                }}
+                className={`group relative bg-white p-5 rounded-2xl border shadow-xs transition-all ${
+                  highlightedSeoTarget === `block-${block.id}`
+                    ? 'border-amber-500 ring-2 ring-amber-500 ring-offset-2 bg-amber-50/30'
+                    : 'border-slate-200/80 hover:border-sky-300'
+                }`}
               >
                 {/* Block header & Controls */}
                 <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 text-[11px] text-slate-400">
@@ -2398,6 +3055,9 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                       <option value={4}>H4</option>
                     </select>
                     <input
+                      ref={(el) => {
+                        headingInputRefs.current[block.id] = el;
+                      }}
                       type="text"
                       value={block.content}
                       onChange={(e) => handleUpdateBlock(block.id, { content: e.target.value })}
@@ -2926,7 +3586,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
           </div>
 
           {/* Featured Image */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-3">
+          <div
+            ref={studioFeaturedRef}
+            className={`bg-white p-5 rounded-2xl border shadow-xs space-y-3 transition-all ${
+              highlightedSeoTarget === 'featured-visual'
+                ? 'border-amber-500 ring-2 ring-amber-500 ring-offset-2 bg-amber-50/20'
+                : 'border-slate-200/80'
+            }`}
+          >
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <h3 className="font-extrabold text-sm text-slate-900 flex items-center gap-1.5">
                 <ImageIcon className="w-4 h-4 text-emerald-600" />
@@ -3158,11 +3825,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                     </span>
                   </div>
                   <input
+                    ref={studioFocusRef}
                     type="text"
                     value={seoFocusKeyword}
                     onChange={(e) => setSeoFocusKeyword(e.target.value)}
                     placeholder="e.g. US Inflation Federal Reserve"
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-500 font-medium"
+                    className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-500 font-medium transition-all ${
+                      highlightedSeoTarget === 'focus-kw' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                    }`}
                   />
                 </div>
 
@@ -3173,12 +3843,15 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                   </label>
                   <div className="flex gap-2 mb-2">
                     <input
+                      ref={studioSecondaryRef}
                       type="text"
                       value={newSecondaryKeyword}
                       onChange={(e) => setNewSecondaryKeyword(e.target.value)}
                       onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddSecondaryKeyword())}
                       placeholder="Add keyword..."
-                      className="flex-1 px-3 py-1.5 text-xs border border-slate-200 rounded-lg"
+                      className={`flex-1 px-3 py-1.5 text-xs border border-slate-200 rounded-lg transition-all ${
+                        highlightedSeoTarget === 'secondary-kw' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                      }`}
                     />
                     <button
                       type="button"
@@ -3231,11 +3904,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                     </span>
                   </div>
                   <input
+                    ref={studioSeoTitleRef}
                     type="text"
                     value={seoTitle}
                     onChange={(e) => setSeoTitle(e.target.value)}
                     placeholder={title || 'Title for Google search results...'}
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg font-medium"
+                    className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-lg font-medium transition-all ${
+                      highlightedSeoTarget === 'seo-title' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                    }`}
                   />
                 </div>
 
@@ -3247,11 +3923,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                     </span>
                   </div>
                   <textarea
+                    ref={studioMetaDescRef}
                     rows={3}
                     value={seoDescription}
                     onChange={(e) => setSeoDescription(e.target.value)}
                     placeholder="Concise 120-160 character summary..."
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg leading-relaxed"
+                    className={`w-full px-3 py-2 text-xs border border-slate-200 rounded-lg leading-relaxed transition-all ${
+                      highlightedSeoTarget === 'meta-desc' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                    }`}
                   />
                   <div className="w-full bg-slate-100 h-1 rounded-full overflow-hidden mt-1">
                     <div
@@ -3278,11 +3957,16 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                       <RefreshCw className="w-3 h-3" /> Generate
                     </button>
                   </div>
-                  <div className="flex items-center px-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50 text-xs">
+                  <div
+                    className={`flex items-center px-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50 text-xs transition-all ${
+                      highlightedSeoTarget === 'slug' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                    }`}
+                  >
                     <span className="text-slate-400 shrink-0 font-mono">
                       {isCountryEditionSlug(targetCountry) ? `/${targetCountry}/` : '/news/'}
                     </span>
                     <input
+                      ref={studioSlugRef}
                       type="text"
                       value={slug}
                       onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
@@ -3365,19 +4049,92 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                       .filter((c) => c.category === group.id)
                       .map((item) => (
                         <div key={item.id} className="space-y-1.5">
-                          <div className="flex items-start justify-between gap-2 text-[11px]">
-                            <div>
-                              <span className={`font-semibold ${item.passed ? 'text-slate-800' : 'text-slate-600'}`}>
-                                {item.label}
-                              </span>
-                              <p className="text-[10px] text-slate-400">{item.tip}</p>
-                            </div>
-                            {item.passed ? (
+                          {item.passed ? (
+                            <div className="flex items-start justify-between gap-2 text-[11px]">
+                              <div>
+                                <span className="font-semibold text-slate-800">{item.label}</span>
+                                <p className="text-[10px] text-slate-400">{item.tip}</p>
+                              </div>
                               <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                            ) : (
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleJumpToSeoCheck(item.id)}
+                              className="w-full text-left flex items-start justify-between gap-2 text-[11px] p-2 rounded-lg bg-white hover:bg-amber-50 border border-amber-200/80 transition-colors cursor-pointer group"
+                            >
+                              <div className="min-w-0">
+                                <span className="font-bold text-slate-900 group-hover:text-amber-800">
+                                  {item.label}
+                                </span>
+                                <p className="text-[10px] text-slate-500">{item.tip}</p>
+                                <span className="inline-block mt-1 text-[10px] font-extrabold text-amber-700">
+                                  👆 সমস্যাটি কোথায় দেখতে এখানে চাপুন →
+                                </span>
+                              </div>
                               <AlertCircle className={`w-4 h-4 shrink-0 mt-0.5 ${item.partial ? 'text-sky-500' : 'text-amber-500'}`} />
-                            )}
-                          </div>
+                            </button>
+                          )}
+
+                          {/* Inline Keyword Occurrence Locator & 1-Tap Replacer when density is too high */}
+                          {!item.passed && item.id === 'kw-density' && keywordLocatorOpen && rankAudit.stats.keywordDensity > 2.6 && (
+                            <div className="p-2.5 bg-white rounded-lg border border-amber-300 space-y-2 shadow-2xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-extrabold text-amber-900">
+                                  &ldquo;{seoFocusKeyword}&rdquo; মোট {keywordOccurrences.length} জায়গায় পাওয়া গেছে:
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setKeywordLocatorOpen(false)}
+                                  className="text-[10px] font-bold text-slate-400 hover:text-slate-700 cursor-pointer"
+                                >
+                                  বন্ধ করুন ✕
+                                </button>
+                              </div>
+
+                              <div>
+                                <input
+                                  type="text"
+                                  value={keywordReplaceText}
+                                  onChange={(e) => setKeywordReplaceText(e.target.value)}
+                                  placeholder="বদলে যা লিখবেন (যেমন: sudden flooding বা this topic)..."
+                                  className="w-full px-2.5 py-1.5 text-[11px] bg-amber-50/40 border border-amber-300 rounded-md focus:outline-hidden focus:ring-1 focus:ring-amber-500"
+                                />
+                              </div>
+
+                              <div className="max-h-48 overflow-y-auto space-y-1.5 pr-0.5">
+                                {keywordOccurrences.map((occ, idx) => (
+                                  <div
+                                    key={occ.id}
+                                    className="p-2 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5"
+                                  >
+                                    <div className="flex items-center justify-between text-[10px] text-slate-400 font-bold">
+                                      <span>#{idx + 1} · {occ.blockLabel}</span>
+                                    </div>
+                                    <p className="text-[10px] text-slate-700 leading-relaxed">
+                                      {occ.snippet}
+                                    </p>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleJumpToOccurrence(occ)}
+                                        className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded text-[10px] font-bold cursor-pointer"
+                                      >
+                                        📍 ওই জায়গায় যান
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleReplaceSingleOccurrence(occ, keywordReplaceText)}
+                                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[10px] font-bold cursor-pointer"
+                                      >
+                                        ✏️ ১ ক্লিকে বদলান
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
 
                           {/* Quick inline fix controls directly inside Checklist for incomplete links / power words */}
                           {!item.passed && item.id === 'internal-links' && (
@@ -3396,7 +4153,11 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                           )}
 
                           {!item.passed && item.id === 'external-links' && (
-                            <div className="p-2.5 bg-white rounded-lg border border-amber-200 space-y-1.5">
+                            <div
+                              className={`p-2.5 bg-white rounded-lg border border-amber-200 space-y-1.5 transition-all ${
+                                highlightedSeoTarget === 'external-link' ? 'ring-2 ring-amber-500 ring-offset-1' : ''
+                              }`}
+                            >
                               <p className="text-[10px] font-bold text-slate-700">
                                 অন্য ওয়েবসাইটের সোর্স লিংক যুক্ত করুন (External Link):
                               </p>
@@ -3409,6 +4170,7 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                               />
                               <div className="flex gap-1.5">
                                 <input
+                                  ref={studioExternalUrlRef}
                                   type="url"
                                   value={externalLinkUrl}
                                   onChange={(e) => setExternalLinkUrl(e.target.value)}
@@ -3731,11 +4493,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                     Featured Image Alt Text (SEO)
                   </label>
                   <input
+                    ref={studioAltInputRef}
                     type="text"
                     value={featuredImageAlt}
                     onChange={(e) => setFeaturedImageAlt(e.target.value)}
                     placeholder={seoFocusKeyword ? `${seoFocusKeyword} — ${title}` : 'Describe image for Google Image Search'}
-                    className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-lg"
+                    className={`w-full px-3 py-1.5 text-xs border border-slate-200 rounded-lg transition-all ${
+                      highlightedSeoTarget === 'alt-text' ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+                    }`}
                   />
                 </div>
 
