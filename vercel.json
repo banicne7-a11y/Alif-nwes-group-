@@ -65,8 +65,16 @@
       "destination": "/api/render?type=affiliate"
     },
     {
+      "source": "/affiliated-produts/:slug",
+      "destination": "/api/render?type=affiliate&slug=:slug"
+    },
+    {
       "source": "/affiliated-products",
       "destination": "/api/render?type=affiliate"
+    },
+    {
+      "source": "/affiliated-products/:slug",
+      "destination": "/api/render?type=affiliate&slug=:slug"
     },
     {
       "source": "/tag/:path*",

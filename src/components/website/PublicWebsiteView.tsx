@@ -37,6 +37,11 @@ import {
   getPostPublicPath,
   isCountryEditionSlug,
 } from '../../utils/countryEditions';
+import {
+  findAffiliateProductByParam,
+  getAffiliateProductPath,
+  getAffiliateProductSlug,
+} from '../../utils/affiliateUrl';
 import { updatePageSeo, applyPostSeoToHead, applyHomeSeoToHead } from '../../services/seo';
 import {
   AdSlotRenderer,
@@ -79,6 +84,10 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   const [isAffiliateRoute, setIsAffiliateRoute] = useState<boolean>(() => {
     const r = parseCurrentRoute();
     return r.type === 'affiliate';
+  });
+  const [selectedAffiliateSlug, setSelectedAffiliateSlug] = useState<string | null>(() => {
+    const r = parseCurrentRoute();
+    return r.type === 'affiliate' ? r.productSlug || null : null;
   });
   const [settings, setSettings] = useState(() => db.getSettings());
   const [footerConfig, setFooterConfig] = useState(() => db.getFooterConfig());
@@ -144,6 +153,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
   const handleOpenAffiliateStore = () => {
     setIsAffiliateRoute(true);
+    setSelectedAffiliateSlug(null);
     setActiveArticle(null);
     setActivePage(null);
     navigateTo('/affiliated-produts');
@@ -154,6 +164,27 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
       canonicalUrl:
         (typeof window !== 'undefined' ? window.location.origin : 'https://www.official1.online') +
         '/affiliated-produts',
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenAffiliateProduct = (product: AffiliateProduct) => {
+    const prodPath = getAffiliateProductPath(product);
+    const prodSlug = getAffiliateProductSlug(product);
+    setIsAffiliateRoute(true);
+    setSelectedAffiliateSlug(prodSlug);
+    setActiveArticle(null);
+    setActivePage(null);
+    navigateTo(prodPath);
+    updatePageSeo({
+      title: `${product.title}${product.price ? ` (${product.price})` : ''}`,
+      description:
+        product.description ||
+        `Recommended ${product.category} pick on Alif News 24. View full product details and verified Amazon listing.`,
+      ogImage: product.imageUrl || undefined,
+      canonicalUrl:
+        (typeof window !== 'undefined' ? window.location.origin : 'https://www.official1.online') +
+        prodPath,
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -274,6 +305,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
       const route = parseCurrentRoute();
       if (route.type === 'affiliate') {
         setIsAffiliateRoute(true);
+        setSelectedAffiliateSlug(route.productSlug || null);
         setActiveArticle(null);
         setActivePage(null);
         setRouteResolving(false);
@@ -629,15 +661,24 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         updatePageSeo({ title: `${route.slug.toUpperCase()} News` });
       } else if (route.type === 'affiliate') {
         setIsAffiliateRoute(true);
+        setSelectedAffiliateSlug(route.productSlug || null);
         setActiveArticle(null);
         setActivePage(null);
+        const matchedProd = route.productSlug
+          ? findAffiliateProductByParam(db.getAffiliateProducts(), route.productSlug)
+          : undefined;
         updatePageSeo({
-          title: 'Recommended Amazon Products & Gear',
+          title: matchedProd
+            ? `${matchedProd.title}${matchedProd.price ? ` (${matchedProd.price})` : ''}`
+            : 'Recommended Amazon Products & Gear',
           description:
+            matchedProd?.description ||
             'Curated Amazon product picks, electronics, workspace gear, and essentials recommended by Alif News 24.',
+          ogImage: matchedProd?.imageUrl || undefined,
         });
       } else {
         setIsAffiliateRoute(false);
+        setSelectedAffiliateSlug(null);
         updatePageSeo({ title: "America's 24/7 Live News Portal" });
       }
     }
@@ -648,12 +689,20 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
       const latestPages = db.getPages();
       if (route.type === 'affiliate') {
         setIsAffiliateRoute(true);
+        setSelectedAffiliateSlug(route.productSlug || null);
         setActiveArticle(null);
         setActivePage(null);
+        const matchedProd = route.productSlug
+          ? findAffiliateProductByParam(db.getAffiliateProducts(), route.productSlug)
+          : undefined;
         updatePageSeo({
-          title: 'Recommended Amazon Products & Gear',
+          title: matchedProd
+            ? `${matchedProd.title}${matchedProd.price ? ` (${matchedProd.price})` : ''}`
+            : 'Recommended Amazon Products & Gear',
           description:
+            matchedProd?.description ||
             'Curated Amazon product picks, electronics, workspace gear, and essentials recommended by Alif News 24.',
+          ogImage: matchedProd?.imageUrl || undefined,
         });
       } else if (route.type === 'article') {
         setIsAffiliateRoute(false);
@@ -1246,6 +1295,9 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
           <AffiliateStoreView
             products={affiliateProducts}
             amazonAffiliateTag={settings.amazonAffiliateTag}
+            selectedProductSlug={selectedAffiliateSlug}
+            onSelectProduct={handleOpenAffiliateProduct}
+            onBackToStore={handleOpenAffiliateStore}
             onBackHome={handleSelectHome}
             isAdminAuthenticated={isAdminAuthenticated}
             onOpenAdminAffiliate={onOpenAdminAffiliate}

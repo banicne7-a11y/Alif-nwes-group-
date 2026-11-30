@@ -31,6 +31,7 @@ import { db } from './services/db';
 import { Post } from './types';
 import { parseCurrentRoute, navigateTo, replaceRoute } from './services/router';
 import { getPostPublicPath, COUNTRY_EDITIONS } from './utils/countryEditions';
+import { findAffiliateProductByParam, getAffiliateProductPath } from './utils/affiliateUrl';
 import {
   updatePageSeo,
   applyPostSeoToHead,
@@ -176,12 +177,34 @@ export default function App() {
         setIsWebsiteMode(true);
         setPreviewArticle(null);
         setPreviewPage(null);
-        updatePageSeo({
-          title: 'Recommended Amazon Products & Gear',
-          description:
-            'Curated Amazon product picks, electronics, workspace gear, and essentials recommended by Alif News 24.',
-          canonicalUrl: `${typeof window !== 'undefined' ? window.location.origin : 'https://www.official1.online'}/affiliated-produts`,
-        });
+        const origin = typeof window !== 'undefined' ? window.location.origin : 'https://www.official1.online';
+        if (route.productSlug) {
+          const matchedProduct = findAffiliateProductByParam(db.getAffiliateProducts(), route.productSlug);
+          if (matchedProduct) {
+            updatePageSeo({
+              title: `${matchedProduct.title}${matchedProduct.price ? ` (${matchedProduct.price})` : ''}`,
+              description:
+                matchedProduct.description ||
+                `Recommended ${matchedProduct.category} pick on Alif News 24. View full product details and verified Amazon listing.`,
+              ogImage: matchedProduct.imageUrl || undefined,
+              canonicalUrl: `${origin}${getAffiliateProductPath(matchedProduct)}`,
+            });
+          } else {
+            updatePageSeo({
+              title: 'Recommended Amazon Product Details',
+              description:
+                'Curated Amazon product pick and editorial overview on Alif News 24.',
+              canonicalUrl: `${origin}/affiliated-produts/${encodeURIComponent(route.productSlug)}`,
+            });
+          }
+        } else {
+          updatePageSeo({
+            title: 'Recommended Amazon Products & Gear',
+            description:
+              'Curated Amazon product picks, electronics, workspace gear, and essentials recommended by Alif News 24.',
+            canonicalUrl: `${origin}/affiliated-produts`,
+          });
+        }
       } else {
         setIsWebsiteMode(true);
         setPreviewArticle(null);
@@ -201,7 +224,7 @@ export default function App() {
         toast.info(`${prunedCount}টি খালি ক্যাটাগরি সরানো হয়েছে—এখন শুধু পোস্ট থাকা ক্যাটাগরিগুলোই রয়েছে।`);
       }
       const route = parseCurrentRoute();
-      if (route.type === 'article' || route.type === 'page') {
+      if (route.type === 'article' || route.type === 'page' || route.type === 'affiliate') {
         handleSync();
       }
     });

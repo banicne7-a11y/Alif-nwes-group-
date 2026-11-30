@@ -18,6 +18,7 @@ import {
   EyeOff,
   Loader2,
   Sparkles,
+  Share2,
 } from 'lucide-react';
 import { db } from '../../services/db';
 import { AffiliateProduct } from '../../types';
@@ -25,6 +26,7 @@ import { compressAndUploadGalleryImage } from '../../utils/imageUpload';
 import {
   buildAmazonAffiliateUrl,
   extractAmazonAsin,
+  getAffiliateProductPath,
   isValidExternalUrl,
   normalizeAffiliateTag,
 } from '../../utils/affiliateUrl';
@@ -57,6 +59,7 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft'>('all');
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedProductId, setCopiedProductId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Modal state for Add / Edit
@@ -522,6 +525,51 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
                       <>
                         <EyeOff className="w-3.5 h-3.5" />
                         <span>Draft</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const prodPath = getAffiliateProductPath(item);
+                      const origin =
+                        typeof window !== 'undefined' && window.location?.origin
+                          ? window.location.origin
+                          : 'https://www.official1.online';
+                      const fullUrl = `${origin}${prodPath}`;
+                      if (typeof navigator !== 'undefined' && (navigator as any).share) {
+                        try {
+                          await (navigator as any).share({
+                            title: item.title,
+                            text: item.description || item.title,
+                            url: fullUrl,
+                          });
+                          return;
+                        } catch {
+                          // fallback to clipboard
+                        }
+                      }
+                      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                        navigator.clipboard.writeText(fullUrl);
+                        setCopiedProductId(item.id);
+                        toast.success('প্রোডাক্টের শেয়ার লিংক কপি হয়েছে!');
+                        setTimeout(() => {
+                          setCopiedProductId((prev) => (prev === item.id ? null : prev));
+                        }, 2400);
+                      }
+                    }}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    {copiedProductId === item.id ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Share</span>
                       </>
                     )}
                   </button>

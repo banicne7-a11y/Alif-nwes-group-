@@ -405,7 +405,7 @@ async function startServer() {
       }
     });
 
-    app.get(['/affiliated-produts', '/affiliated-products'], async (req, res, next) => {
+    app.get(['/affiliated-produts', '/affiliated-produts/:slug', '/affiliated-products', '/affiliated-products/:slug'], async (req, res, next) => {
       try {
         if (await handleGlobalRedirect(req, res)) return;
         const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
@@ -415,6 +415,7 @@ async function startServer() {
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
         const finalHtml = await injectSeoIntoHtml(transformed, {
           type: 'affiliate',
+          slug: req.params.slug,
           baseUrl,
         });
         res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
@@ -481,7 +482,7 @@ async function startServer() {
       });
       res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
     });
-    app.get(['/affiliated-produts', '/affiliated-products'], async (req, res) => {
+    app.get(['/affiliated-produts', '/affiliated-produts/:slug', '/affiliated-products', '/affiliated-products/:slug'], async (req, res) => {
       if (await handleGlobalRedirect(req, res)) return;
       const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
       const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
@@ -489,6 +490,7 @@ async function startServer() {
       const distHtml = fs.readFileSync(path.resolve(__dirname, 'dist', 'index.html'), 'utf8');
       const finalHtml = await injectSeoIntoHtml(distHtml, {
         type: 'affiliate',
+        slug: req.params.slug,
         baseUrl,
       });
       res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);

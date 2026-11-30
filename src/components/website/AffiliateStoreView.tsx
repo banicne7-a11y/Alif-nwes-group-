@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ArrowLeft,
   ExternalLink,
@@ -6,27 +6,51 @@ import {
   ShoppingBag,
   Info,
   Plus,
+  Share2,
+  Check,
+  Copy,
+  ChevronRight,
+  Tag,
+  ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { AffiliateProduct } from '../../types';
 import { db } from '../../services/db';
-import { buildAmazonAffiliateUrl } from '../../utils/affiliateUrl';
+import {
+  buildAmazonAffiliateUrl,
+  calculateSavingsPercent,
+  findAffiliateProductByParam,
+  getAffiliateProductPath,
+} from '../../utils/affiliateUrl';
+import { toast } from '../../services/toast';
 
 interface AffiliateStoreViewProps {
   products: AffiliateProduct[];
   amazonAffiliateTag?: string;
+  selectedProductSlug?: string | null;
+  onSelectProduct: (product: AffiliateProduct) => void;
+  onBackToStore: () => void;
   onBackHome: () => void;
   isAdminAuthenticated?: boolean;
   onOpenAdminAffiliate?: () => void;
 }
 
-const ProductCardImage: React.FC<{ src?: string; alt: string }> = ({ src, alt }) => {
+const ProductCardImage: React.FC<{ src?: string; alt: string; className?: string }> = ({
+  src,
+  alt,
+  className = '',
+}) => {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-100 via-slate-50 to-amber-50/70 dark:from-slate-800 dark:via-slate-800 dark:to-slate-900 p-6 text-center">
         <ShoppingBag className="w-10 h-10 text-amber-600/70 dark:text-amber-400/70 mb-2" />
-        <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 line-clamp-1 max-w-[80%]">
+        <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 line-clamp-2 max-w-[85%]">
           {alt}
         </span>
       </div>
@@ -40,7 +64,7 @@ const ProductCardImage: React.FC<{ src?: string; alt: string }> = ({ src, alt })
       referrerPolicy="no-referrer"
       loading="lazy"
       onError={() => setFailed(true)}
-      className="w-full h-full object-contain p-4 group-hover:scale-103 transition-transform duration-300"
+      className={`w-full h-full object-contain p-4 group-hover:scale-103 transition-transform duration-300 ${className}`}
     />
   );
 };
@@ -48,16 +72,41 @@ const ProductCardImage: React.FC<{ src?: string; alt: string }> = ({ src, alt })
 export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
   products,
   amazonAffiliateTag,
+  selectedProductSlug,
+  onSelectProduct,
+  onBackToStore,
   onBackHome,
   isAdminAuthenticated,
   onOpenAdminAffiliate,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [waitingInitialSync, setWaitingInitialSync] = useState<boolean>(
+    Boolean(selectedProductSlug && products.length === 0)
+  );
+
+  useEffect(() => {
+    if (!selectedProductSlug || products.length > 0) {
+      setWaitingInitialSync(false);
+      return;
+    }
+    setWaitingInitialSync(true);
+    const timer = window.setTimeout(() => setWaitingInitialSync(false), 2600);
+    return () => window.clearTimeout(timer);
+  }, [selectedProductSlug, products.length]);
 
   const publishedProducts = products.filter((p) => p.status === 'published');
 
-  const categories = ['All', ...Array.from(new Set(publishedProducts.map((p) => p.category).filter(Boolean)))];
+  const activeProduct = selectedProductSlug
+    ? findAffiliateProductByParam(publishedProducts, selectedProductSlug) ||
+      (isAdminAuthenticated ? findAffiliateProductByParam(products, selectedProductSlug) : undefined)
+    : undefined;
+
+  const categories = [
+    'All',
+    ...Array.from(new Set(publishedProducts.map((p) => p.category).filter(Boolean))),
+  ];
 
   const filteredProducts = publishedProducts.filter((p) => {
     if (selectedCategory !== 'All' && p.category !== selectedCategory) return false;
@@ -77,9 +126,487 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
     db.incrementAffiliateClick(id);
   };
 
+  const getAbsoluteUrl = (path: string) => {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return `${window.location.origin}${path}`;
+    }
+    return `https://www.official1.online${path}`;
+  };
+
+  const handleShareTarget = async (opts: {
+    key: string;
+    title: string;
+    text: string;
+    path: string;
+    preferCopyOnly?: boolean;
+  }) => {
+    const shareUrl = getAbsoluteUrl(opts.path);
+    if (!opts.preferCopyOnly && typeof navigator !== 'undefined' && (navigator as any).share) {
+      try {
+        await (navigator as any).share({
+          title: opts.title,
+          text: opts.text,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // User dismissed native share or browser blocked -> fall back to copy
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        setCopiedKey(opts.key);
+        toast.success('শেয়ার লিংক কপি হয়েছে! এখন WhatsApp, Facebook বা যেকোনো জায়গায় পেস্ট করতে পারবেন।');
+        window.setTimeout(() => {
+          setCopiedKey((prev) => (prev === opts.key ? null : prev));
+        }, 2400);
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
+
+    toast.info(`Share link: ${shareUrl}`);
+  };
+
+  // =========================================================================
+  // VIEW A: DEDICATED PRODUCT DETAIL PAGE (/affiliated-produts/:slug)
+  // =========================================================================
+  if (selectedProductSlug) {
+    if (!activeProduct && waitingInitialSync) {
+      return (
+        <div className="max-w-4xl mx-auto py-8 space-y-6 animate-pulse">
+          <div className="h-4 w-44 bg-slate-200 dark:bg-slate-800 rounded" />
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 grid grid-cols-1 md:grid-cols-12 gap-8">
+            <div className="md:col-span-5 aspect-4/3 bg-slate-200 dark:bg-slate-800 rounded-xl" />
+            <div className="md:col-span-7 space-y-4">
+              <div className="h-4 w-32 bg-slate-200 dark:bg-slate-800 rounded" />
+              <div className="h-8 w-5/6 bg-slate-200 dark:bg-slate-800 rounded" />
+              <div className="h-6 w-28 bg-slate-200 dark:bg-slate-800 rounded" />
+              <div className="h-12 w-full bg-slate-200 dark:bg-slate-800 rounded-xl" />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (!activeProduct) {
+      return (
+        <div className="max-w-3xl mx-auto py-12">
+          <div className="p-10 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-4">
+            <ShoppingBag className="w-10 h-10 text-amber-600/80 mx-auto" />
+            <h1 className="font-['Playfair_Display',Georgia,serif] text-2xl font-extrabold text-slate-950 dark:text-white">
+              Product Not Found
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+              This Amazon recommendation may have been moved or updated. Browse all active curated picks on our storefront.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={onBackToStore}
+                className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-extrabold cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>All Amazon Products</span>
+              </button>
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                <span>Frontpage</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const detailPath = getAffiliateProductPath(activeProduct);
+    const shareUrl = getAbsoluteUrl(detailPath);
+    const targetHref = buildAmazonAffiliateUrl(activeProduct.amazonUrl, amazonAffiliateTag);
+    const savingsPct = calculateSavingsPercent(activeProduct.price, activeProduct.originalPrice);
+    const descriptionParagraphs = (activeProduct.description || '')
+      .split(/\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    const relatedProducts = publishedProducts
+      .filter((p) => p.id !== activeProduct.id)
+      .sort((a, b) => {
+        const aSameCat = a.category === activeProduct.category ? 1 : 0;
+        const bSameCat = b.category === activeProduct.category ? 1 : 0;
+        return bSameCat - aSameCat;
+      })
+      .slice(0, 3);
+
+    return (
+      <div className="max-w-4xl mx-auto space-y-8">
+        {/* Top Bar Navigation */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={onBackToStore}
+              className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>All Amazon Products</span>
+            </button>
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer transition-colors"
+            >
+              Back to Frontpage
+            </button>
+          </div>
+
+          {isAdminAuthenticated && onOpenAdminAffiliate && (
+            <button
+              type="button"
+              onClick={onOpenAdminAffiliate}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Manage Products</span>
+            </button>
+          )}
+        </div>
+
+        {/* Main Product Detail Card */}
+        <article className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+          {/* Breadcrumb */}
+          <div className="px-5 sm:px-8 pt-5 pb-2">
+            <nav
+              aria-label="Breadcrumb"
+              className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500"
+            >
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+              >
+                Home
+              </button>
+              <ChevronRight className="w-3 h-3 opacity-60" />
+              <button
+                type="button"
+                onClick={onBackToStore}
+                className="hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer"
+              >
+                Amazon Products
+              </button>
+              <ChevronRight className="w-3 h-3 opacity-60" />
+              <span className="text-slate-500 dark:text-slate-400">{activeProduct.category}</span>
+              <ChevronRight className="w-3 h-3 opacity-60" />
+              <span className="text-slate-700 dark:text-slate-200 font-semibold truncate max-w-[240px]">
+                {activeProduct.title}
+              </span>
+            </nav>
+          </div>
+
+          {/* 2-Column Hero Stage */}
+          <div className="p-5 sm:p-8 grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 items-start">
+            {/* Image Box */}
+            <div className="md:col-span-5">
+              <div className="aspect-square sm:aspect-4/3 md:aspect-square rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 overflow-hidden flex items-center justify-center">
+                <ProductCardImage src={activeProduct.imageUrl} alt={activeProduct.title} />
+              </div>
+            </div>
+
+            {/* Product Summary, Pricing, CTA & Share Controls */}
+            <div className="md:col-span-7 space-y-5">
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-bold uppercase tracking-wider">
+                  <span className="text-amber-700 dark:text-amber-400">
+                    {activeProduct.category}
+                  </span>
+                  {activeProduct.brand && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className="text-slate-600 dark:text-slate-300">{activeProduct.brand}</span>
+                    </>
+                  )}
+                  {(activeProduct.badgeText || activeProduct.isFeatured) && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className="text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                        <Sparkles className="w-3 h-3" />
+                        {activeProduct.badgeText || 'Featured Pick'}
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <h1 className="font-['Playfair_Display',Georgia,serif] text-2xl sm:text-3xl font-extrabold leading-[1.2] text-slate-950 dark:text-white">
+                  {activeProduct.title}
+                </h1>
+
+                {activeProduct.asin && (
+                  <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                    Amazon ASIN: {activeProduct.asin}
+                  </p>
+                )}
+              </div>
+
+              {/* Price Strip */}
+              {(activeProduct.price || activeProduct.originalPrice) && (
+                <div className="flex flex-wrap items-baseline gap-3 py-3.5 border-y border-slate-100 dark:border-slate-800">
+                  {activeProduct.price && (
+                    <span className="text-3xl font-black text-slate-950 dark:text-white tabular-nums">
+                      {activeProduct.price}
+                    </span>
+                  )}
+                  {activeProduct.originalPrice && (
+                    <span className="text-sm text-slate-400 line-through tabular-nums">
+                      {activeProduct.originalPrice}
+                    </span>
+                  )}
+                  {savingsPct !== null && (
+                    <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">
+                      Save {savingsPct}%
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Primary Amazon CTA */}
+              <div className="space-y-2.5">
+                <a
+                  href={targetHref}
+                  target="_blank"
+                  rel="nofollow sponsored noopener noreferrer"
+                  onClick={() => handleProductClick(activeProduct.id)}
+                  className="min-h-[48px] w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-sm tracking-wide shadow-xs transition-colors"
+                >
+                  <span>Buy / View on Amazon</span>
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Opens official Amazon checkout &amp; verified product listing in a new tab.</span>
+                </p>
+              </div>
+
+              {/* Share This Product Controls */}
+              <div className="pt-2 space-y-2">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+                  Share This Product
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleShareTarget({
+                        key: `detail-${activeProduct.id}`,
+                        title: activeProduct.title,
+                        text:
+                          activeProduct.description ||
+                          `Check out ${activeProduct.title} on Alif News 24`,
+                        path: detailPath,
+                      })
+                    }
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-white text-xs font-bold cursor-pointer transition-colors"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Share</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleShareTarget({
+                        key: `copy-${activeProduct.id}`,
+                        title: activeProduct.title,
+                        text: activeProduct.title,
+                        path: detailPath,
+                        preferCopyOnly: true,
+                      })
+                    }
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold cursor-pointer transition-colors"
+                  >
+                    {copiedKey === `copy-${activeProduct.id}` ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span className="text-emerald-700 dark:text-emerald-400">Link Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy Link</span>
+                      </>
+                    )}
+                  </button>
+
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(
+                      `${activeProduct.title}${activeProduct.price ? ` (${activeProduct.price})` : ''} — ${shareUrl}`
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[40px] inline-flex items-center px-3.5 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold transition-colors"
+                  >
+                    WhatsApp
+                  </a>
+
+                  <a
+                    href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[40px] inline-flex items-center px-3.5 py-2 rounded-xl border border-sky-200 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-950/60 text-sky-800 dark:text-sky-300 text-xs font-bold transition-colors"
+                  >
+                    Facebook
+                  </a>
+
+                  <a
+                    href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(
+                      activeProduct.title
+                    )}&url=${encodeURIComponent(shareUrl)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[40px] inline-flex items-center px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors"
+                  >
+                    X / Twitter
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Full Product Details & Editorial Description */}
+          <div className="border-t border-slate-100 dark:border-slate-800 p-5 sm:p-8 space-y-6">
+            <div className="space-y-3">
+              <h2 className="font-['Playfair_Display',Georgia,serif] text-xl font-extrabold text-slate-950 dark:text-white flex items-center gap-2">
+                <Tag className="w-4 h-4 text-amber-600" />
+                <span>Product Details &amp; Editorial Overview</span>
+              </h2>
+
+              {descriptionParagraphs.length > 0 ? (
+                <div className="space-y-3 text-sm sm:text-[15px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {descriptionParagraphs.map((para, idx) => (
+                    <p key={idx}>{para}</p>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {activeProduct.title} is handpicked by the Alif News 24 editorial desk under{' '}
+                  <strong>{activeProduct.category}</strong>. Click &ldquo;Buy / View on Amazon&rdquo; above to inspect full technical specifications, customer ratings, and live delivery options directly on Amazon.
+                </p>
+              )}
+            </div>
+
+            {/* Key Product Information Grid */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Category</p>
+                <p className="text-xs font-bold text-slate-900 dark:text-white mt-0.5 truncate">
+                  {activeProduct.category}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Brand</p>
+                <p className="text-xs font-bold text-slate-900 dark:text-white mt-0.5 truncate">
+                  {activeProduct.brand || 'Official Brand'}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Reference ID</p>
+                <p className="text-xs font-mono font-bold text-slate-900 dark:text-white mt-0.5 truncate">
+                  {activeProduct.asin || 'Amazon Listed'}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Merchant</p>
+                <p className="text-xs font-bold text-amber-700 dark:text-amber-400 mt-0.5">
+                  Amazon Official
+                </p>
+              </div>
+            </div>
+
+            {/* FTC Affiliate Disclosure */}
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-400">
+              <Info className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                <strong className="text-slate-800 dark:text-slate-200">Affiliate Disclosure:</strong> As an Amazon Associate, Alif News 24 earns from qualifying purchases at no additional cost to you. Prices and availability are accurate as of the time posted and may vary on Amazon.
+              </p>
+            </div>
+          </div>
+        </article>
+
+        {/* Related Products */}
+        {relatedProducts.length > 0 && (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-['Playfair_Display',Georgia,serif] text-xl font-extrabold text-slate-950 dark:text-white">
+                More Recommended Products
+              </h2>
+              <button
+                type="button"
+                onClick={onBackToStore}
+                className="text-xs font-bold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+              >
+                View all →
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+              {relatedProducts.map((rel) => {
+                const relPath = getAffiliateProductPath(rel);
+                return (
+                  <a
+                    key={rel.id}
+                    href={relPath}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onSelectProduct(rel);
+                    }}
+                    className="group rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden hover:border-amber-400 dark:hover:border-amber-600 transition-colors flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="aspect-4/3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-100 dark:border-slate-800 overflow-hidden">
+                        <ProductCardImage src={rel.imageUrl} alt={rel.title} />
+                      </div>
+                      <div className="p-4 space-y-1.5">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                          {rel.category}
+                        </p>
+                        <h3 className="text-sm font-bold text-slate-950 dark:text-white line-clamp-2 group-hover:text-amber-700 dark:group-hover:text-amber-400 transition-colors">
+                          {rel.title}
+                        </h3>
+                      </div>
+                    </div>
+                    {rel.price && (
+                      <div className="px-4 pb-4 pt-1 flex items-baseline gap-2">
+                        <span className="text-sm font-extrabold text-slate-950 dark:text-white tabular-nums">
+                          {rel.price}
+                        </span>
+                        {rel.originalPrice && (
+                          <span className="text-[11px] text-slate-400 line-through tabular-nums">
+                            {rel.originalPrice}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </a>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VIEW B: STOREFRONT CATALOG GRID (/affiliated-produts)
+  // =========================================================================
   return (
     <div className="space-y-8 max-w-6xl mx-auto">
-      {/* Top Navigation & Optional Admin Quick Button */}
+      {/* Top Navigation, Share Storefront & Admin Quick Button */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
@@ -90,36 +617,63 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
           <span>Back to Frontpage</span>
         </button>
 
-        {isAdminAuthenticated && onOpenAdminAffiliate && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={onOpenAdminAffiliate}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer transition-colors"
+            onClick={() =>
+              handleShareTarget({
+                key: 'storefront',
+                title: 'Curated Amazon Products — Alif News 24',
+                text: 'Check out curated Amazon products and gear recommended by Alif News 24.',
+                path: '/affiliated-produts',
+              })
+            }
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer transition-colors"
           >
-            <Plus className="w-4 h-4" />
-            <span>Manage Affiliate Products</span>
+            {copiedKey === 'storefront' ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Store Link Copied</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share Store</span>
+              </>
+            )}
           </button>
-        )}
+
+          {isAdminAuthenticated && onOpenAdminAffiliate && (
+            <button
+              type="button"
+              onClick={onOpenAdminAffiliate}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Manage Affiliate Products</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Storefront Header & FTC Amazon Associate Disclosure */}
       <header className="space-y-4 pb-6 border-b border-slate-200 dark:border-slate-800">
         <div className="space-y-2 max-w-2xl">
           <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-            Alif News 24 Gear & Recommendations
+            Alif News 24 Gear &amp; Recommendations
           </p>
           <h1 className="font-['Playfair_Display',Georgia,serif] text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white">
             Curated Amazon Products
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Handpicked electronics, workspace gear, books, and everyday essentials reviewed by our editorial desk.
+            Click any product to read full details or share it with others, or head directly to Amazon to check live offers.
           </p>
         </div>
 
         <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-400">
           <Info className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
           <p className="leading-relaxed">
-            <strong className="text-slate-800 dark:text-slate-200">Affiliate Disclosure:</strong> As an Amazon Associate, Alif News 24 earns from qualifying purchases. Clicking “View on Amazon” opens the official Amazon product page at no extra cost to you.
+            <strong className="text-slate-800 dark:text-slate-200">Affiliate Disclosure:</strong> As an Amazon Associate, Alif News 24 earns from qualifying purchases. Clicking &ldquo;View on Amazon&rdquo; opens the official Amazon product page at no extra cost to you.
           </p>
         </div>
       </header>
@@ -187,19 +741,29 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
           {filteredProducts.map((product) => {
+            const detailPath = getAffiliateProductPath(product);
             const targetHref = buildAmazonAffiliateUrl(product.amazonUrl, amazonAffiliateTag);
+            const cardShareKey = `card-${product.id}`;
+
             return (
               <article
                 key={product.id}
-                className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col justify-between hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+                className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col justify-between hover:border-amber-400/80 dark:hover:border-amber-600/80 transition-colors"
               >
                 <div>
-                  {/* Image Stage (4:3 uniform) */}
-                  <div className="aspect-4/3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-100 dark:border-slate-800 overflow-hidden">
+                  {/* Clickable Image Stage -> Opens Dedicated Product Detail Page */}
+                  <a
+                    href={detailPath}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onSelectProduct(product);
+                    }}
+                    className="block aspect-4/3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-100 dark:border-slate-800 overflow-hidden cursor-pointer"
+                  >
                     <ProductCardImage src={product.imageUrl} alt={product.title} />
-                  </div>
+                  </a>
 
-                  {/* Product Details (Strict Zero-Pill Clean Typography) */}
+                  {/* Product Details (Zero-Pill Typography, Clickable Title) */}
                   <div className="p-5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider">
                       <span className="text-amber-700 dark:text-amber-400 truncate">
@@ -214,7 +778,16 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
                     </div>
 
                     <h2 className="font-bold text-base leading-snug text-slate-950 dark:text-white line-clamp-2">
-                      {product.title}
+                      <a
+                        href={detailPath}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onSelectProduct(product);
+                        }}
+                        className="hover:text-amber-700 dark:hover:text-amber-400 transition-colors"
+                      >
+                        {product.title}
+                      </a>
                     </h2>
 
                     {product.description && (
@@ -225,7 +798,7 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
                   </div>
                 </div>
 
-                {/* Pricing + Single Primary CTA */}
+                {/* Pricing + Details + Amazon CTA + Share Button */}
                 <div className="px-5 pb-5 pt-2 space-y-3">
                   {(product.price || product.originalPrice) && (
                     <div className="flex items-baseline gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -242,16 +815,52 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
                     </div>
                   )}
 
-                  <a
-                    href={targetHref}
-                    target="_blank"
-                    rel="nofollow sponsored noopener noreferrer"
-                    onClick={() => handleProductClick(product.id)}
-                    className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs tracking-wide transition-colors"
-                  >
-                    <span>View on Amazon</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={detailPath}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onSelectProduct(product);
+                      }}
+                      className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-900 dark:text-white font-bold text-xs transition-colors"
+                    >
+                      <span>View Details</span>
+                    </a>
+
+                    <a
+                      href={targetHref}
+                      target="_blank"
+                      rel="nofollow sponsored noopener noreferrer"
+                      onClick={() => handleProductClick(product.id)}
+                      className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-xs tracking-wide transition-colors"
+                    >
+                      <span>Amazon</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleShareTarget({
+                          key: cardShareKey,
+                          title: product.title,
+                          text:
+                            product.description ||
+                            `Check out ${product.title} on Alif News 24`,
+                          path: detailPath,
+                        })
+                      }
+                      aria-label={`Share ${product.title}`}
+                      title="Share product link"
+                      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
+                    >
+                      {copiedKey === cardShareKey ? (
+                        <Check className="w-4 h-4 text-emerald-600" />
+                      ) : (
+                        <Share2 className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
                 </div>
               </article>
             );

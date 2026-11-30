@@ -2,7 +2,7 @@ import { CountryRouteSlug, isCountryEditionSlug } from '../utils/countryEditions
 
 export type RouteInfo =
   | { type: 'home' }
-  | { type: 'affiliate' }
+  | { type: 'affiliate'; productSlug?: string }
   | { type: 'country'; country: CountryRouteSlug }
   | { type: 'article'; slug: string; country?: CountryRouteSlug }
   | { type: 'page'; slug: string }
@@ -20,6 +20,14 @@ export function parseCurrentRoute(
   const lowerPath = cleanPath.toLowerCase();
 
   if (lowerPath === '/affiliated-produts' || lowerPath === '/affiliated-products') {
+    return { type: 'affiliate' };
+  }
+
+  if (lowerPath.startsWith('/affiliated-produts/') || lowerPath.startsWith('/affiliated-products/')) {
+    const rest = cleanPath.replace(/^\/affiliated-(?:produts|products)\//i, '').split('/')[0];
+    if (rest) {
+      return { type: 'affiliate', productSlug: decodeURIComponent(rest) };
+    }
     return { type: 'affiliate' };
   }
 

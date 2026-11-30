@@ -53,3 +53,59 @@ export function buildAmazonAffiliateUrl(rawUrl: string, storeTag?: string): stri
     return '#';
   }
 }
+
+export function slugifyAffiliateTitle(title: string): string {
+  return String(title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 72);
+}
+
+export function getAffiliateProductSlug(product: { id: string; title: string }): string {
+  const titleSlug = slugifyAffiliateTitle(product.title);
+  const cleanId = String(product.id || '').trim();
+  if (!titleSlug) return encodeURIComponent(cleanId);
+  return `${titleSlug}--${encodeURIComponent(cleanId)}`;
+}
+
+export function getAffiliateProductPath(product: { id: string; title: string }): string {
+  return `/affiliated-produts/${getAffiliateProductSlug(product)}`;
+}
+
+export function findAffiliateProductByParam<
+  T extends { id: string; title: string; asin?: string }
+>(products: T[], rawParam?: string | null): T | undefined {
+  const clean = decodeURIComponent(String(rawParam || '').trim());
+  if (!clean) return undefined;
+  const lower = clean.toLowerCase();
+
+  // 1. Exact ID match or trailing "--<id>" match
+  const separatorIdx = clean.lastIndexOf('--');
+  const candidateId = separatorIdx !== -1 ? clean.slice(separatorIdx + 2) : clean;
+  const byId = products.find(
+    (p) => p.id === clean || p.id === candidateId || p.id.toLowerCase() === lower
+  );
+  if (byId) return byId;
+
+  // 2. ASIN match
+  const byAsin = products.find((p) => p.asin && p.asin.toLowerCase() === lower);
+  if (byAsin) return byAsin;
+
+  // 3. Title slug match
+  return products.find((p) => slugifyAffiliateTitle(p.title) === lower);
+}
+
+export function calculateSavingsPercent(price?: string, originalPrice?: string): number | null {
+  const parseNum = (val?: string) => {
+    const cleaned = String(val || '').replace(/[^0-9.]/g, '');
+    const num = Number.parseFloat(cleaned);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  };
+  const curr = parseNum(price);
+  const orig = parseNum(originalPrice);
+  if (!curr || !orig || orig <= curr) return null;
+  const pct = Math.round(((orig - curr) / orig) * 100);
+  return pct >= 2 && pct <= 95 ? pct : null;
+}
+

@@ -1,4 +1,8 @@
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+import {
+  findAffiliateProductByParam,
+  getAffiliateProductPath,
+} from '../utils/affiliateUrl.js';
 
 interface SeoEntity {
   title: string;
@@ -646,7 +650,7 @@ function injectSocialMetaTags(
     ogDescription?: string;
     ogImage: string;
     ogImageAlt?: string;
-    ogType: 'website' | 'article';
+    ogType: 'website' | 'article' | 'product';
     robots: string;
     twitterCard?: string;
     twitterTitle?: string;
@@ -740,7 +744,18 @@ async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]>
 }
 
 async function fetchPublishedAffiliateProducts(): Promise<
-  Array<{ title: string; description: string; amazonUrl: string; price: string; category: string }>
+  Array<{
+    id: string;
+    title: string;
+    description: string;
+    amazonUrl: string;
+    imageUrl: string;
+    price: string;
+    originalPrice: string;
+    category: string;
+    brand: string;
+    asin: string;
+  }>
 > {
   try {
     const docs = await queryFirestore({
@@ -756,11 +771,16 @@ async function fetchPublishedAffiliateProducts(): Promise<
     });
     return docs
       .map((f) => ({
+        id: readStr(f, 'id'),
         title: readStr(f, 'title'),
         description: readStr(f, 'description'),
         amazonUrl: readStr(f, 'amazonUrl'),
+        imageUrl: readStr(f, 'imageUrl'),
         price: readStr(f, 'price'),
+        originalPrice: readStr(f, 'originalPrice'),
         category: readStr(f, 'category'),
+        brand: readStr(f, 'brand'),
+        asin: readStr(f, 'asin'),
       }))
       .filter((x) => Boolean(x.title && x.amazonUrl));
   } catch {
@@ -957,6 +977,93 @@ export async function injectSeoIntoHtml(
   }
 
   if (options.type === 'affiliate') {
+    const matchedProduct = options.slug
+      ? findAffiliateProductByParam(affiliateItems, options.slug)
+      : undefined;
+
+    if (matchedProduct) {
+      const productPath = getAffiliateProductPath(matchedProduct);
+      const canonicalUrl = `${cleanBase}${productPath}`;
+      const prodTitle = `${matchedProduct.title}${matchedProduct.price ? ` (${matchedProduct.price})` : ''} ${siteCfg.titleSeparator} ${siteCfg.siteName}`;
+      const prodDesc =
+        matchedProduct.description ||
+        `Recommended ${matchedProduct.category} product on ${siteCfg.siteName}. View full details and verified Amazon listing.`;
+      const prodOgImage = resolveAbsoluteSocialImage(
+        matchedProduct.imageUrl,
+        cleanBase,
+        siteCfg.defaultOgImage
+      );
+
+      html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(prodTitle)}</title>`);
+      html = html.replace(
+        /<meta\s+name="description"[^>]*>/i,
+        `<meta name="description" content="${escapeHtml(prodDesc)}" />`
+      );
+      html = injectSocialMetaTags(html, {
+        title: matchedProduct.title,
+        description: prodDesc,
+        canonicalUrl,
+        ogImage: prodOgImage,
+        ogType: 'product',
+        robots: defaultRobots,
+        twitterHandle: siteCfg.twitterHandle,
+      });
+
+      const numericPrice = (matchedProduct.price || '').replace(/[^0-9.]/g, '');
+      const productJsonLd = {
+        '@context': 'https://schema.org',
+        '@type': 'Product',
+        name: matchedProduct.title,
+        description: prodDesc,
+        image: prodOgImage,
+        sku: matchedProduct.asin || matchedProduct.id,
+        brand: matchedProduct.brand
+          ? { '@type': 'Brand', name: matchedProduct.brand }
+          : undefined,
+        category: matchedProduct.category,
+        url: canonicalUrl,
+        offers: numericPrice
+          ? {
+              '@type': 'Offer',
+              price: numericPrice,
+              priceCurrency: 'USD',
+              availability: 'https://schema.org/InStock',
+              url: matchedProduct.amazonUrl,
+            }
+          : undefined,
+      };
+      html = html.replace(
+        /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
+        `<script type="application/ld+json">\n    ${JSON.stringify(productJsonLd)}\n    </script>`
+      );
+
+      const prodBody = `
+      <div id="root">
+        <main style="max-width:860px;margin:40px auto;padding:0 20px;font-family:Georgia,serif;color:#0f172a;line-height:1.6;">
+          <p style="font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#b45309;font-weight:700;">${escapeHtml(
+            matchedProduct.category
+          )}${matchedProduct.brand ? ` · ${escapeHtml(matchedProduct.brand)}` : ''}</p>
+          <h1 style="font-size:32px;line-height:1.25;margin:8px 0 12px;">${escapeHtml(
+            matchedProduct.title
+          )}</h1>
+          ${
+            matchedProduct.price
+              ? `<p style="font-size:22px;font-weight:800;color:#0f172a;margin:8px 0;">${escapeHtml(
+                  matchedProduct.price
+                )}</p>`
+              : ''
+          }
+          <p style="color:#334155;margin:16px 0;">${escapeHtml(prodDesc)}</p>
+          <p><a href="${escapeHtml(
+            matchedProduct.amazonUrl
+          )}" rel="nofollow sponsored noopener noreferrer">Buy / View on Amazon</a></p>
+        </main>
+      </div>`;
+
+      html = html.replace(/<div\s+id="root"\s*><\/div>/i, prodBody);
+      return html;
+    }
+
     const canonicalUrl = `${cleanBase}/affiliated-produts`;
     const affTitle = `Curated Amazon Products & Gear ${siteCfg.titleSeparator} ${siteCfg.siteName}`;
     const affDesc =
@@ -988,7 +1095,7 @@ export async function injectSeoIntoHtml(
           '@type': 'ListItem',
           position: idx + 1,
           name: item.title,
-          url: item.amazonUrl,
+          url: `${cleanBase}${getAffiliateProductPath(item)}`,
         })),
       },
     };
@@ -1000,7 +1107,9 @@ export async function injectSeoIntoHtml(
     const listHtml = affiliateItems
       .map(
         (item) =>
-          `<li style="margin-bottom:18px;"><strong>${escapeHtml(item.title)}</strong>${
+          `<li style="margin-bottom:18px;"><a href="${escapeHtml(
+            getAffiliateProductPath(item)
+          )}" style="font-weight:700;color:#0f172a;text-decoration:none;">${escapeHtml(item.title)}</a>${
             item.price ? ` — <span>${escapeHtml(item.price)}</span>` : ''
           }<p style="margin:4px 0;color:#475569;font-size:14px;">${escapeHtml(
             item.description
