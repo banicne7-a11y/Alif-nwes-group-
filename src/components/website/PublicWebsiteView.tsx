@@ -273,6 +273,15 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
     }
     if (document.cookie.includes('alif_edition_override=global')) return;
 
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+    if (
+      /(googlebot|google-inspectiontool|googleother|storebot-google|apis-google|adsbot-google|mediapartners-google|bingbot|yandexbot|duckduckbot|baiduspider|applebot|lighthouse|chrome-lighthouse|pagespeed|headlesschrome|crawler|spider|bot\b)/i.test(
+        ua
+      )
+    ) {
+      return;
+    }
+
     let cancelled = false;
     api.fetchGeoCountry().then((geo) => {
       if (cancelled || geo.isBot) return;
@@ -679,7 +688,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
       } else {
         setIsAffiliateRoute(false);
         setSelectedAffiliateSlug(null);
-        updatePageSeo({ title: "America's 24/7 Live News Portal" });
+        applyHomeSeoToHead();
       }
     }
 
@@ -748,7 +757,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         setActiveArticle(null);
         setActivePage(null);
         setSelectedCategory('all');
-        updatePageSeo({ title: "America's 24/7 Live News Portal" });
+        applyHomeSeoToHead();
       }
     };
 
@@ -953,10 +962,14 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
             {/* Drawer Body: ONLY PAGES */}
             <div className="flex-1 overflow-y-auto p-4 space-y-4 scrollbar-thin">
-              <button
-                onClick={() => {
-                  handleSelectHome();
-                  setDrawerMenuOpen(false);
+              <a
+                href="/"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                    e.preventDefault();
+                    handleSelectHome();
+                    setDrawerMenuOpen(false);
+                  }
                 }}
                 className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all border ${
                   !activeArticle && !activePage && !isAffiliateRoute
@@ -969,12 +982,16 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                   Frontpage (All News)
                 </span>
                 <ChevronRight className="w-4 h-4 opacity-70" />
-              </button>
+              </a>
 
-              <button
-                onClick={() => {
-                  handleOpenAffiliateStore();
-                  setDrawerMenuOpen(false);
+              <a
+                href="/affiliated-produts"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                    e.preventDefault();
+                    handleOpenAffiliateStore();
+                    setDrawerMenuOpen(false);
+                  }
                 }}
                 className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
                   isAffiliateRoute
@@ -987,7 +1004,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                   <span>Amazon Products</span>
                 </span>
                 <ChevronRight className="w-4 h-4 opacity-70" />
-              </button>
+              </a>
 
               {/* Page Search Input */}
               <div className="relative">
@@ -1024,11 +1041,15 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                           p.slug.toLowerCase().includes(pageSearchQuery.toLowerCase()))
                     )
                     .map((p) => (
-                      <button
+                      <a
                         key={p.id}
-                        onClick={() => {
-                          handleSelectPage(p);
-                          setDrawerMenuOpen(false);
+                        href={`/page/${encodeURIComponent(p.slug)}`}
+                        onClick={(e) => {
+                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                            e.preventDefault();
+                            handleSelectPage(p);
+                            setDrawerMenuOpen(false);
+                          }
                         }}
                         className={`w-full flex items-center justify-between p-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer text-left ${
                           activePage?.id === p.id
@@ -1058,7 +1079,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                           </div>
                         </div>
                         <ChevronRight className="w-4 h-4 opacity-60 shrink-0 ml-2" />
-                      </button>
+                      </a>
                     ))}
 
                   {pages.filter(
@@ -1155,8 +1176,14 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
           </div>
 
           {/* Center: Prestigious Alif News 24 Brand Logo */}
-          <div
-            onClick={handleSelectHome}
+          <a
+            href={isCountryEditionSlug(activeCountry) ? `/${activeCountry}` : '/'}
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                handleSelectHome();
+              }
+            }}
             className="flex items-center gap-3 cursor-pointer select-none text-left"
           >
             {/* Custom Emblem */}
@@ -1191,7 +1218,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                 <span className="truncate">{COUNTRY_EDITIONS[activeCountry].tagline}</span>
               </p>
             </div>
-          </div>
+          </a>
 
           {/* Right: Search & Dark Mode */}
           <div className="flex items-center gap-2.5">
@@ -1222,23 +1249,30 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           <div className="max-w-7xl mx-auto px-4 sm:px-8 overflow-x-auto scrollbar-none">
             <nav className="flex items-center gap-2 py-2.5 text-xs font-bold whitespace-nowrap">
-              <button
-                type="button"
-                onClick={handleSelectHome}
-                className={`min-h-[36px] px-3 py-1.5 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+              <a
+                href={isCountryEditionSlug(activeCountry) ? `/${activeCountry}` : '/'}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                    e.preventDefault();
+                    handleSelectHome();
+                  }
+                }}
+                className={`min-h-[36px] inline-flex items-center px-3 py-1.5 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                   selectedCategory === 'all' && !activeArticle && !activePage && !isAffiliateRoute
                     ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-extrabold shadow-2xs'
                     : 'text-slate-700 dark:text-slate-300 hover:text-red-600'
                 }`}
               >
                 All Stories
-              </button>
+              </a>
 
               <a
                 href="/affiliated-produts"
                 onClick={(e) => {
-                  e.preventDefault();
-                  handleOpenAffiliateStore();
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                    e.preventDefault();
+                    handleOpenAffiliateStore();
+                  }
                 }}
                 className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap font-extrabold ${
                   isAffiliateRoute
@@ -1251,18 +1285,23 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
               </a>
 
               {activeCategories.map((c) => (
-                <button
-                  type="button"
+                <a
                   key={c.id}
-                  onClick={() => handleSelectCategory(c.name)}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+                  href={`/category/${encodeURIComponent(c.slug)}`}
+                  onClick={(e) => {
+                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                      e.preventDefault();
+                      handleSelectCategory(c.name);
+                    }
+                  }}
+                  className={`min-h-[36px] inline-flex items-center px-3 py-1.5 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                     selectedCategory === c.name && !activeArticle && !activePage && !isAffiliateRoute
                       ? 'bg-red-600 text-white font-extrabold shadow-2xs'
                       : 'text-slate-700 dark:text-slate-300 hover:text-red-600'
                   }`}
                 >
                   {c.name}
-                </button>
+                </a>
               ))}
             </nav>
           </div>
@@ -1492,29 +1531,41 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                     aria-label="Breadcrumb"
                     className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500"
                   >
-                    <button
-                      type="button"
-                      onClick={() => handleSelectCountryEdition('global')}
+                    <a
+                      href="/?edition=global"
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          handleSelectCountryEdition('global');
+                        }
+                      }}
                       className="hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                     >
                       Home
-                    </button>
+                    </a>
                     <ChevronRight className="w-3 h-3 opacity-60" />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleSelectCountryEdition(
-                          isCountryEditionSlug(activeArticle.targetCountry)
-                            ? activeArticle.targetCountry
-                            : 'usa'
-                        )
-                      }
+                    <a
+                      href={`/${
+                        isCountryEditionSlug(activeArticle.targetCountry)
+                          ? activeArticle.targetCountry
+                          : 'usa'
+                      }`}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          handleSelectCountryEdition(
+                            isCountryEditionSlug(activeArticle.targetCountry)
+                              ? activeArticle.targetCountry
+                              : 'usa'
+                          );
+                        }
+                      }}
                       className="hover:text-red-600 dark:hover:text-red-400 uppercase cursor-pointer"
                     >
                       {isCountryEditionSlug(activeArticle.targetCountry)
                         ? activeArticle.targetCountry
                         : 'News'}
-                    </button>
+                    </a>
                     <ChevronRight className="w-3 h-3 opacity-60" />
                     <span className="text-slate-600 dark:text-slate-300 font-semibold truncate max-w-[260px]">
                       {activeArticle.seo?.breadcrumbTitle || activeArticle.category || activeArticle.title}
@@ -1877,9 +1928,15 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
                   {relatedArticles.map((rel) => (
-                    <div
+                    <a
                       key={rel.id}
-                      onClick={() => handleOpenArticle(rel)}
+                      href={getPostPublicPath(rel)}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          handleOpenArticle(rel);
+                        }
+                      }}
                       className="group cursor-pointer rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden hover:shadow-md transition-all flex flex-col"
                     >
                       <div className="aspect-16/10 bg-slate-100 dark:bg-slate-800 overflow-hidden">
@@ -1906,7 +1963,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                           </span>
                         </div>
                       </div>
-                    </div>
+                    </a>
                   ))}
                 </div>
               </section>
@@ -2008,9 +2065,15 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
               {/* Left Column (7 cols): Main Lead Story + 2 Secondary Leads */}
               <div className="lg:col-span-7 space-y-6">
                 {featuredPost && (
-                  <div
-                    onClick={() => handleOpenArticle(featuredPost)}
-                    className="group cursor-pointer space-y-3"
+                  <a
+                    href={getPostPublicPath(featuredPost)}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                        e.preventDefault();
+                        handleOpenArticle(featuredPost);
+                      }
+                    }}
+                    className="group cursor-pointer space-y-3 block"
                   >
                     <div className="relative aspect-16/10 overflow-hidden rounded-xl bg-slate-200 dark:bg-slate-800">
                       <img
@@ -2043,16 +2106,22 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                         {featuredPost.excerpt}
                       </p>
                     </div>
-                  </div>
+                  </a>
                 )}
 
                 {/* 2 Secondary Spotlight Stories */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-slate-200 dark:border-slate-800">
                   {secondaryLeads.map((post) => (
-                    <div
+                    <a
                       key={post.id}
-                      onClick={() => handleOpenArticle(post)}
-                      className="group cursor-pointer space-y-2"
+                      href={getPostPublicPath(post)}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          handleOpenArticle(post);
+                        }
+                      }}
+                      className="group cursor-pointer space-y-2 block"
                     >
                       <div className="aspect-16/10 overflow-hidden rounded-lg bg-slate-100 dark:bg-slate-800">
                         <img
@@ -2070,7 +2139,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                         </h3>
                         <p className="text-xs text-slate-500 line-clamp-2">{post.excerpt}</p>
                       </div>
-                    </div>
+                    </a>
                   ))}
                 </div>
               </div>
@@ -2089,9 +2158,15 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
                   <div className="space-y-4">
                     {mostReadPosts.map((post, idx) => (
-                      <div
+                      <a
                         key={post.id}
-                        onClick={() => handleOpenArticle(post)}
+                        href={getPostPublicPath(post)}
+                        onClick={(e) => {
+                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                            e.preventDefault();
+                            handleOpenArticle(post);
+                          }
+                        }}
                         className="group flex items-start gap-4 cursor-pointer pb-3 border-b border-slate-100 dark:border-slate-800 last:border-b-0"
                       >
                         <span className="font-serif font-black text-2xl text-slate-300 dark:text-slate-700 group-hover:text-red-600 transition-colors w-7 shrink-0">
@@ -2105,7 +2180,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                             {post.title}
                           </h4>
                         </div>
-                      </div>
+                      </a>
                     ))}
                   </div>
                 </div>
@@ -2157,20 +2232,32 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                     <span className="w-2.5 h-2.5 rounded-full bg-sky-600"></span>
                     Wall Street & US Economy (Business & Markets)
                   </h3>
-                  <button
-                    onClick={() => handleSelectCategory('Business')}
+                  <a
+                    href="/category/business"
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                        e.preventDefault();
+                        handleSelectCategory('Business');
+                      }
+                    }}
                     className="text-xs font-bold text-sky-600 hover:text-sky-700 flex items-center gap-1 cursor-pointer"
                   >
                     <span>View More</span>
                     <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
+                  </a>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   {businessPosts.map((post) => (
-                    <div
+                    <a
                       key={post.id}
-                      onClick={() => handleOpenArticle(post)}
+                      href={getPostPublicPath(post)}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          handleOpenArticle(post);
+                        }
+                      }}
                       className="group cursor-pointer rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900 shadow-2xs hover:shadow-md transition-all flex flex-col sm:flex-row"
                     >
                       <div className="sm:w-2/5 aspect-16/10 sm:aspect-auto overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0">
@@ -2195,7 +2282,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                           <span>{(post.views || 0).toLocaleString()} {(post.views || 0) === 1 ? 'view' : 'views'}</span>
                         </div>
                       </div>
-                    </div>
+                    </a>
                   ))}
                 </div>
               </div>
@@ -2209,20 +2296,32 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-600"></span>
                     Silicon Valley, Tech & Science
                   </h3>
-                  <button
-                    onClick={() => handleSelectCategory('Technology')}
+                  <a
+                    href="/category/technology"
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                        e.preventDefault();
+                        handleSelectCategory('Technology');
+                      }
+                    }}
                     className="text-xs font-bold text-emerald-600 hover:text-emerald-700 flex items-center gap-1 cursor-pointer"
                   >
                     <span>View More</span>
                     <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
+                  </a>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   {techPosts.map((post) => (
-                    <div
+                    <a
                       key={post.id}
-                      onClick={() => handleOpenArticle(post)}
+                      href={getPostPublicPath(post)}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          handleOpenArticle(post);
+                        }
+                      }}
                       className="group cursor-pointer rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900 shadow-2xs hover:shadow-md transition-all flex flex-col sm:flex-row"
                     >
                       <div className="sm:w-2/5 aspect-16/10 sm:aspect-auto overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0">
@@ -2247,7 +2346,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                           <span>{(post.views || 0).toLocaleString()} {(post.views || 0) === 1 ? 'view' : 'views'}</span>
                         </div>
                       </div>
-                    </div>
+                    </a>
                   ))}
                 </div>
               </div>
@@ -2276,9 +2375,15 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   {filteredPosts.map((post) => (
-                    <div
+                    <a
                       key={post.id}
-                      onClick={() => handleOpenArticle(post)}
+                      href={getPostPublicPath(post)}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          handleOpenArticle(post);
+                        }
+                      }}
                       className="group cursor-pointer rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900 hover:shadow-md transition-all flex flex-col sm:flex-row"
                     >
                       <div className="sm:w-2/5 aspect-16/10 sm:aspect-auto overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0">
@@ -2306,7 +2411,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                           <span>{(post.views || 0).toLocaleString()} {(post.views || 0) === 1 ? 'view' : 'views'}</span>
                         </div>
                       </div>
-                    </div>
+                    </a>
                   ))}
                 </div>
               )}
@@ -2397,35 +2502,71 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                     const catSlug = item.url.replace('/category/', '').trim();
                     return posts.some((p) => postHasCategory(p, catSlug));
                   })
-                  .map((item) => (
-                    <button
-                      key={item.id}
-                      onClick={() => handleFooterLinkClick(item.url)}
-                      className="block text-left hover:text-red-600 transition-colors cursor-pointer"
-                    >
-                      {item.label}
-                    </button>
-                  ))}
+                  .map((item) => {
+                    const cleanUrl = (item.url || '/').trim();
+                    const isAdminTrigger = cleanUrl === '#login' || cleanUrl === '/admin';
+                    if (isAdminTrigger) {
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleFooterLinkClick(cleanUrl)}
+                          className="block text-left hover:text-red-600 transition-colors cursor-pointer"
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    }
+                    const isExternal = cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://');
+                    return (
+                      <a
+                        key={item.id}
+                        href={cleanUrl}
+                        target={isExternal || cleanUrl === '/rss' || cleanUrl === '/rss.xml' ? '_blank' : undefined}
+                        rel={isExternal || cleanUrl === '/rss' || cleanUrl === '/rss.xml' ? 'noopener noreferrer' : undefined}
+                        onClick={(e) => {
+                          if (!isExternal && cleanUrl !== '/rss' && cleanUrl !== '/rss.xml' && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                            e.preventDefault();
+                            handleFooterLinkClick(cleanUrl);
+                          }
+                        }}
+                        className="block text-left hover:text-red-600 transition-colors cursor-pointer"
+                      >
+                        {item.label}
+                      </a>
+                    );
+                  })}
                 {col.id === 'col-2' &&
                   footerPages
                     .filter((fp) => !col.items.some((it) => it.url.includes(fp.slug)))
                     .map((page) => (
-                      <button
+                      <a
                         key={page.id}
-                        onClick={() => handleSelectPage(page)}
+                        href={`/page/${encodeURIComponent(page.slug)}`}
+                        onClick={(e) => {
+                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                            e.preventDefault();
+                            handleSelectPage(page);
+                          }
+                        }}
                         className="block text-left hover:text-red-600 transition-colors cursor-pointer"
                       >
                         {page.title}
-                      </button>
+                      </a>
                     ))}
                 {col.id === 'col-2' && (
-                  <button
-                    type="button"
-                    onClick={handleOpenAffiliateStore}
+                  <a
+                    href="/affiliated-produts"
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                        e.preventDefault();
+                        handleOpenAffiliateStore();
+                      }
+                    }}
                     className="block text-left hover:text-red-600 transition-colors cursor-pointer font-semibold text-amber-700 dark:text-amber-400"
                   >
                     Recommended Amazon Products
-                  </button>
+                  </a>
                 )}
               </div>
             </div>

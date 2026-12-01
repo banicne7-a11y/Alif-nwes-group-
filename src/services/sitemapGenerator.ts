@@ -399,8 +399,12 @@ function normalizeRobotsTxt(raw: string, cleanBase: string): string {
   let out = String(raw || '').replace(/\r\n/g, '\n').trim();
   if (!out) return generateRobotsTxt(cleanBase);
 
-  // Repair glued directives lacking newlines (e.g., "User-agent: *Allow: /Disallow: /admin/")
-  out = out.replace(/([^\n])((?:User-agent|Allow|Disallow|Sitemap|Crawl-delay):)/gi, '$1\n$2');
+  // Repair split "Dis\nallow:" artifacts and glued directives lacking newlines
+  out = out.replace(/(?:^|\n)Dis\s*\n+\s*allow:/gi, '\nDisallow:');
+  out = out.replace(
+    /(^|[^\nA-Za-z-])((?:User-agent|Disallow|Allow|Sitemap|Crawl-delay):)/gi,
+    (_, prev, dir) => (prev ? `${prev}\n${dir}` : dir)
+  );
   // Replace stale placeholder domain
   out = out.replace(/https?:\/\/(?:www\.)?alifnews24\.com/gi, cleanBase);
 

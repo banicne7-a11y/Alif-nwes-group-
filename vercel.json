@@ -1,4 +1,6 @@
 {
+  "buildCommand": "vite build && mv dist/index.html dist/app-shell.html",
+  "outputDirectory": "dist",
   "rewrites": [
     {
       "source": "/sitemap.xml",
@@ -89,8 +91,8 @@
       "destination": "/api/render?type=redirect"
     },
     {
-      "source": "/((?!api/|media/|index\\.html).*)",
-      "destination": "/index.html"
+      "source": "/((?!api/|media/|app-shell\\.html|index\\.html).*)",
+      "destination": "/app-shell.html"
     }
   ]
 }

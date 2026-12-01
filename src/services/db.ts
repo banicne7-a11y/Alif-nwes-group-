@@ -1525,21 +1525,36 @@ class DatabaseService {
     });
   }
 
-  private readSsrAffiliateProducts(): AffiliateProduct[] {
-    if (typeof document === 'undefined') return [];
+  private readSsrState(): {
+    affiliateProducts: AffiliateProduct[];
+    posts: Post[];
+    pages: Page[];
+  } {
+    if (typeof document === 'undefined') {
+      return { affiliateProducts: [], posts: [], pages: [] };
+    }
     try {
       const el = document.getElementById('alif-ssr-state');
-      if (!el?.textContent) return [];
-      const parsed = JSON.parse(el.textContent);
-      if (Array.isArray(parsed?.affiliateProducts)) {
-        return parsed.affiliateProducts.filter(
-          (x: any) => x && typeof x.title === 'string' && typeof x.amazonUrl === 'string'
-        );
+      if (!el?.textContent) {
+        return { affiliateProducts: [], posts: [], pages: [] };
       }
+      const parsed = JSON.parse(el.textContent);
+      return {
+        affiliateProducts: Array.isArray(parsed?.affiliateProducts)
+          ? parsed.affiliateProducts.filter(
+              (x: any) => x && typeof x.title === 'string' && typeof x.amazonUrl === 'string'
+            )
+          : [],
+        posts: Array.isArray(parsed?.posts)
+          ? parsed.posts.filter((x: any) => x && typeof x.title === 'string' && typeof x.slug === 'string')
+          : [],
+        pages: Array.isArray(parsed?.pages)
+          ? parsed.pages.filter((x: any) => x && typeof x.title === 'string' && typeof x.slug === 'string')
+          : [],
+      };
     } catch {
-      // Ignore malformed SSR JSON
+      return { affiliateProducts: [], posts: [], pages: [] };
     }
-    return [];
   }
 
   private mergeAffiliateLists(existing: AffiliateProduct[], incoming: AffiliateProduct[]): AffiliateProduct[] {
@@ -1554,8 +1569,21 @@ class DatabaseService {
     return Array.from(map.values());
   }
 
+  private mergePostLists(existing: Post[], incoming: Post[]): Post[] {
+    if (incoming.length === 0) return existing;
+    const bySlug = new Map<string, Post>();
+    for (const p of incoming) {
+      if (p?.slug) bySlug.set(p.slug, p);
+    }
+    for (const p of existing) {
+      if (p?.slug && !bySlug.has(p.slug)) bySlug.set(p.slug, p);
+    }
+    return Array.from(bySlug.values());
+  }
+
   private loadFromStorage(): DatabaseState {
-    const ssrAffiliates = this.readSsrAffiliateProducts();
+    const ssrState = this.readSsrState();
+    const ssrAffiliates = ssrState.affiliateProducts;
     if (ssrAffiliates.length > 0) {
       this.hasSsrAffiliateSeed = true;
     }
@@ -1573,9 +1601,9 @@ class DatabaseService {
           parsed.footerConfig = JSON.parse(JSON.stringify(initialFooterConfig));
         }
         if (Array.isArray(parsed.pages)) {
-          parsed.pages = this.mergeUpgradedPolicyPages(parsed.pages);
+          parsed.pages = this.mergeUpgradedPolicyPages([...ssrState.pages, ...parsed.pages]);
         } else {
-          parsed.pages = initialPages;
+          parsed.pages = this.mergeUpgradedPolicyPages([...ssrState.pages, ...initialPages]);
         }
         if (parsed.settings?.siteUrl === 'https://alifnews24.com') {
           parsed.settings.siteUrl = 'https://www.official1.online';
@@ -1584,6 +1612,8 @@ class DatabaseService {
         if (parsed.settings && (!parsed.settings.googleAnalyticsId || parsed.settings.googleAnalyticsId === 'G-AN24820921')) {
           parsed.settings.googleAnalyticsId = 'G-VDEL10JT6W';
         }
+        const storedPosts = Array.isArray(parsed.posts) ? parsed.posts : [];
+        parsed.posts = this.mergePostLists(storedPosts, ssrState.posts);
         const storedAff = Array.isArray(parsed.affiliateProducts) ? parsed.affiliateProducts : [];
         parsed.affiliateProducts = this.mergeAffiliateLists(storedAff, ssrAffiliates);
         return parsed;
@@ -1593,13 +1623,13 @@ class DatabaseService {
     }
 
     return {
-      posts: initialPosts,
+      posts: ssrState.posts.length > 0 ? ssrState.posts : initialPosts,
       categories: initialCategories,
       tags: initialTags,
       media: initialMedia,
       users: initialUsers,
       ads: initialAds,
-      pages: initialPages,
+      pages: this.mergeUpgradedPolicyPages([...ssrState.pages, ...initialPages]),
       comments: initialComments,
       subscribers: initialSubscribers,
       campaigns: initialCampaigns,

@@ -1,7 +1,7 @@
 import { getEditionFromIsoCountry } from '../src/utils/countryEditions.js';
 
 const BOT_UA_REGEX =
-  /(googlebot|adsbot-google|mediapartners-google|bingbot|slurp|duckduckbot|baiduspider|yandexbot|facebookexternalhit|twitterbot|linkedinbot|applebot|crawler|spider|bot)/i;
+  /(googlebot|google-inspectiontool|googleother|storebot-google|apis-google|adsbot-google|mediapartners-google|feedfetcher-google|bingbot|slurp|duckduckbot|baiduspider|yandexbot|facebot|facebookexternalhit|meta-externalagent|twitterbot|linkedinbot|whatsapp|telegram|discord|slack|pinterest|skypeuripreview|viber|snapchat|embedly|applebot|lighthouse|chrome-lighthouse|pagespeed|ptst|headlesschrome|crawler|spider|bot\b)/i;
 
 export default function handler(req: any, res: any) {
   const rawUa = req.headers?.['user-agent'] || '';

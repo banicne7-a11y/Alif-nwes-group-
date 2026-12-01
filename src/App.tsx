@@ -207,10 +207,16 @@ export default function App() {
               : rawProductImg.startsWith('/')
               ? `${origin}${rawProductImg}`
               : rawProductImg || undefined;
+            const rawSchemaName = String(matchedProduct.title || '').replace(/\s+/g, ' ').trim();
+            const schemaProductName =
+              rawSchemaName.length > 150
+                ? `${rawSchemaName.slice(0, rawSchemaName.lastIndexOf(' ', 149) > 90 ? rawSchemaName.lastIndexOf(' ', 149) : 149).trim()}`
+                : rawSchemaName;
+            const priceValidUntil = `${new Date().getFullYear() + 1}-12-31`;
             const productJsonLd: Record<string, any> = {
               '@context': 'https://schema.org',
               '@type': 'Product',
-              name: matchedProduct.title,
+              name: schemaProductName,
               description: cleanMetaDesc,
               image: resolvedProductImg,
               sku: matchedProduct.asin || matchedProduct.id,
@@ -222,8 +228,45 @@ export default function App() {
                     '@type': 'Offer',
                     price: numericPrice,
                     priceCurrency: 'USD',
+                    priceValidUntil,
+                    itemCondition: 'https://schema.org/NewCondition',
                     availability: 'https://schema.org/InStock',
                     url: matchedProduct.amazonUrl,
+                    shippingDetails: {
+                      '@type': 'OfferShippingDetails',
+                      shippingRate: {
+                        '@type': 'MonetaryAmount',
+                        value: 0,
+                        currency: 'USD',
+                      },
+                      shippingDestination: {
+                        '@type': 'DefinedRegion',
+                        addressCountry: 'US',
+                      },
+                      deliveryTime: {
+                        '@type': 'ShippingDeliveryTime',
+                        handlingTime: {
+                          '@type': 'QuantitativeValue',
+                          minValue: 0,
+                          maxValue: 2,
+                          unitCode: 'DAY',
+                        },
+                        transitTime: {
+                          '@type': 'QuantitativeValue',
+                          minValue: 1,
+                          maxValue: 5,
+                          unitCode: 'DAY',
+                        },
+                      },
+                    },
+                    hasMerchantReturnPolicy: {
+                      '@type': 'MerchantReturnPolicy',
+                      applicableCountry: 'US',
+                      returnPolicyCategory: 'https://schema.org/MerchantReturnFiniteReturnWindow',
+                      merchantReturnDays: 30,
+                      returnMethod: 'https://schema.org/ReturnByMail',
+                      returnFees: 'https://schema.org/FreeReturn',
+                    },
                   }
                 : undefined,
               aggregateRating:

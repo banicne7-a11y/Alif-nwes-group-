@@ -34,6 +34,7 @@ interface SeoEntity {
   contentHtml?: string;
   targetCountry?: string;
   kind: 'article' | 'page';
+  hydrateRecord?: Record<string, any>;
 }
 
 interface RedirectEntry {
@@ -135,6 +136,76 @@ function readNum(fields: Record<string, any> | undefined, key: string): number {
   if (val.doubleValue !== undefined) return Number(val.doubleValue) || 0;
   if (val.integerValue !== undefined) return Number(val.integerValue) || 0;
   return 0;
+}
+
+function firestoreValueToJs(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if (val.stringValue !== undefined) return String(val.stringValue);
+  if (val.integerValue !== undefined) return Number(val.integerValue);
+  if (val.doubleValue !== undefined) return Number(val.doubleValue);
+  if (val.booleanValue !== undefined) return Boolean(val.booleanValue);
+  if (val.nullValue !== undefined) return null;
+  if (val.arrayValue) {
+    const values = val.arrayValue.values;
+    return Array.isArray(values) ? values.map((v: any) => firestoreValueToJs(v)) : [];
+  }
+  if (val.mapValue) {
+    return firestoreFieldsToObject(val.mapValue.fields);
+  }
+  return undefined;
+}
+
+function firestoreFieldsToObject(fields: Record<string, any> | undefined): Record<string, any> {
+  const out: Record<string, any> = {};
+  if (!fields) return out;
+  for (const [k, v] of Object.entries(fields)) {
+    const parsed = firestoreValueToJs(v);
+    if (parsed !== undefined) out[k] = parsed;
+  }
+  return out;
+}
+
+function buildHydratedPostRecord(f: Record<string, any>, fallbackSlug?: string): Record<string, any> {
+  const plain = firestoreFieldsToObject(f);
+  const slug = String(plain.slug || fallbackSlug || plain.id || '');
+  const id = String(plain.id || slug);
+  const title = String(plain.title || 'Untitled');
+  const category = String(plain.category || 'News');
+  const categories =
+    Array.isArray(plain.categories) && plain.categories.length > 0 ? plain.categories : [category];
+  return {
+    id,
+    title,
+    subtitle: String(plain.subtitle || ''),
+    slug,
+    content: String(plain.content || ''),
+    blocks: Array.isArray(plain.blocks) ? plain.blocks : [],
+    excerpt: String(plain.excerpt || plain.subtitle || title),
+    category,
+    categories,
+    tags: Array.isArray(plain.tags) ? plain.tags : [],
+    author: {
+      id: String(plain.authorId || 'u-1'),
+      name: String(plain.authorName || 'Alif News 24 Editorial Desk'),
+      email: 'editorial@official1.online',
+      role: 'editor',
+      avatar: String(plain.authorAvatar || ''),
+      status: 'active',
+    },
+    status: String(plain.status || 'published'),
+    featuredImage: String(plain.featuredImage || ''),
+    seo: plain.seo && typeof plain.seo === 'object' ? plain.seo : { title, description: '', focusKeyword: '', score: 0 },
+    targetCountry: String(plain.targetCountry || 'usa').toLowerCase(),
+    isBreaking: Boolean(plain.isBreaking),
+    isTrending: Boolean(plain.isTrending),
+    isHomepageSlider: Boolean(plain.isHomepageSlider),
+    isEditorPick: Boolean(plain.isEditorPick),
+    views: Number(plain.views) || 0,
+    createdAt: String(plain.createdAt || plain.publishedAt || ''),
+    publishedAt: String(plain.publishedAt || plain.createdAt || ''),
+    updatedAt: String(plain.updatedAt || plain.publishedAt || ''),
+    readTime: String(plain.readTime || '3 min read'),
+  };
 }
 
 function cleanStrayLeadingHash(raw: string): string {
@@ -393,7 +464,14 @@ const DEFAULT_SITE_CONFIG: SiteSeoConfig = {
 };
 let cachedSiteConfig: { expiresAt: number; value: SiteSeoConfig } | null = null;
 const entityCache = new Map<string, { expiresAt: number; entity: SeoEntity | null }>();
-type CountryPostSummary = { title: string; slug: string; excerpt: string; targetCountry: string; featuredImage: string };
+type CountryPostSummary = {
+  title: string;
+  slug: string;
+  excerpt: string;
+  targetCountry: string;
+  featuredImage: string;
+  hydrateRecord: Record<string, any>;
+};
 const countryPostsCache = new Map<string, { expiresAt: number; items: CountryPostSummary[] }>();
 
 async function queryFirestore(structuredQuery: Record<string, any>): Promise<Array<Record<string, any>>> {
@@ -619,6 +697,14 @@ async function fetchEntityBySlug(kind: 'article' | 'page', slug: string): Promis
     updatedAt: readStr(f, 'updatedAt'),
     contentHtml,
     targetCountry: readStr(f, 'targetCountry').toLowerCase().trim(),
+    hydrateRecord:
+      kind === 'article'
+        ? buildHydratedPostRecord(f, slug)
+        : {
+            ...firestoreFieldsToObject(f),
+            slug: readStr(f, 'slug') || slug,
+            status: 'published',
+          },
   };
 
   if (entityCache.size > 150) {
@@ -747,21 +833,25 @@ async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]>
           value: { stringValue: 'published' },
         },
       },
-      limit: 30,
+      limit: 60,
     });
   } catch {
     return cached?.items || [];
   }
 
   const items = docs
-    .map((f) => ({
-      title: readStr(f, 'title'),
-      slug: readStr(f, 'slug') || readStr(f, 'id'),
-      excerpt: readStr(f, 'excerpt') || readStr(f, 'subtitle'),
-      targetCountry: readStr(f, 'targetCountry').toLowerCase().trim(),
-      featuredImage: readStr(f, 'featuredImage'),
-      publishedAt: readStr(f, 'publishedAt') || readStr(f, 'createdAt'),
-    }))
+    .map((f) => {
+      const slug = readStr(f, 'slug') || readStr(f, 'id');
+      return {
+        title: readStr(f, 'title'),
+        slug,
+        excerpt: readStr(f, 'excerpt') || readStr(f, 'subtitle'),
+        targetCountry: readStr(f, 'targetCountry').toLowerCase().trim(),
+        featuredImage: readStr(f, 'featuredImage'),
+        publishedAt: readStr(f, 'publishedAt') || readStr(f, 'createdAt'),
+        hydrateRecord: buildHydratedPostRecord(f, slug),
+      };
+    })
     .filter((p) => {
       if (!p.title || !p.slug) return false;
       if (country === 'global') return true;
@@ -769,13 +859,14 @@ async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]>
       return p.targetCountry === country;
     })
     .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
-    .slice(0, 20)
-    .map(({ title, slug, excerpt, targetCountry, featuredImage }) => ({
+    .slice(0, 40)
+    .map(({ title, slug, excerpt, targetCountry, featuredImage, hydrateRecord }) => ({
       title,
       slug,
       excerpt,
       targetCountry,
       featuredImage,
+      hydrateRecord,
     }));
 
   countryPostsCache.set(country, { expiresAt: now + 10 * 60 * 1000, items });
@@ -962,6 +1053,13 @@ export async function injectSeoIntoHtml(
       twitterHandle: siteCfg.twitterHandle,
     });
 
+    if (countryPosts.length > 0) {
+      const homeSsrScript = `<script id="alif-ssr-state" type="application/json">${serializeSafeJsonForHtml({
+        posts: countryPosts.map((p) => p.hydrateRecord),
+      })}</script>`;
+      html = html.replace(/<\/head>/i, `    ${homeSsrScript}\n  </head>`);
+    }
+
     const listMarkup = countryPosts
       .map((p) => {
         const href =
@@ -982,6 +1080,11 @@ export async function injectSeoIntoHtml(
           <a href="/uk">UK Edition</a>
           <a href="/canada">Canada Edition</a>
           <a href="/australia">Australia Edition</a>
+          <a href="/affiliated-produts">Amazon Products</a>
+          <a href="/page/about-us">About Us</a>
+          <a href="/page/editorial-policy">Editorial Policy</a>
+          <a href="/page/contact">Contact</a>
+          <a href="/page/privacy-policy">Privacy Policy</a>
         </nav>
         <ul style="list-style:none;padding:0;margin:0;">${listMarkup}</ul>
       </main>
@@ -1012,6 +1115,13 @@ export async function injectSeoIntoHtml(
       robots: defaultRobots,
       twitterHandle: siteCfg.twitterHandle,
     });
+
+    if (countryPosts.length > 0) {
+      const countrySsrScript = `<script id="alif-ssr-state" type="application/json">${serializeSafeJsonForHtml({
+        posts: countryPosts.map((p) => p.hydrateRecord),
+      })}</script>`;
+      html = html.replace(/<\/head>/i, `    ${countrySsrScript}\n  </head>`);
+    }
 
     const listMarkup = countryPosts
       .map((p) => {
@@ -1080,10 +1190,16 @@ export async function injectSeoIntoHtml(
       const numericPrice = (matchedProduct.price || '').replace(/[^0-9.]/g, '');
       const ratingNum = Number(matchedProduct.rating || 0);
       const reviewNum = Math.round(Number(matchedProduct.reviewCount || 0));
+      const rawSchemaName = String(matchedProduct.title || '').replace(/\s+/g, ' ').trim();
+      const schemaProductName =
+        rawSchemaName.length > 150
+          ? `${rawSchemaName.slice(0, rawSchemaName.lastIndexOf(' ', 149) > 90 ? rawSchemaName.lastIndexOf(' ', 149) : 149).trim()}`
+          : rawSchemaName;
+      const priceValidUntil = `${new Date().getFullYear() + 1}-12-31`;
       const productJsonLd = {
         '@context': 'https://schema.org',
         '@type': 'Product',
-        name: matchedProduct.title,
+        name: schemaProductName,
         description: prodMetaDesc,
         image: prodOgImage,
         sku: matchedProduct.asin || matchedProduct.id,
@@ -1097,8 +1213,45 @@ export async function injectSeoIntoHtml(
               '@type': 'Offer',
               price: numericPrice,
               priceCurrency: 'USD',
+              priceValidUntil,
+              itemCondition: 'https://schema.org/NewCondition',
               availability: 'https://schema.org/InStock',
               url: matchedProduct.amazonUrl,
+              shippingDetails: {
+                '@type': 'OfferShippingDetails',
+                shippingRate: {
+                  '@type': 'MonetaryAmount',
+                  value: 0,
+                  currency: 'USD',
+                },
+                shippingDestination: {
+                  '@type': 'DefinedRegion',
+                  addressCountry: 'US',
+                },
+                deliveryTime: {
+                  '@type': 'ShippingDeliveryTime',
+                  handlingTime: {
+                    '@type': 'QuantitativeValue',
+                    minValue: 0,
+                    maxValue: 2,
+                    unitCode: 'DAY',
+                  },
+                  transitTime: {
+                    '@type': 'QuantitativeValue',
+                    minValue: 1,
+                    maxValue: 5,
+                    unitCode: 'DAY',
+                  },
+                },
+              },
+              hasMerchantReturnPolicy: {
+                '@type': 'MerchantReturnPolicy',
+                applicableCountry: 'US',
+                returnPolicyCategory: 'https://schema.org/MerchantReturnFiniteReturnWindow',
+                merchantReturnDays: 30,
+                returnMethod: 'https://schema.org/ReturnByMail',
+                returnFees: 'https://schema.org/FreeReturn',
+              },
             }
           : undefined,
         aggregateRating:
@@ -1437,6 +1590,13 @@ export async function injectSeoIntoHtml(
         </article>
       </main>
     </div>`;
+
+  if (entity.hydrateRecord) {
+    const entitySsrScript = `<script id="alif-ssr-state" type="application/json">${serializeSafeJsonForHtml(
+      entity.kind === 'article' ? { posts: [entity.hydrateRecord] } : { pages: [entity.hydrateRecord] }
+    )}</script>`;
+    html = html.replace(/<\/head>/i, `    ${entitySsrScript}\n  </head>`);
+  }
 
   html = html.replace(/<div\s+id="root"\s*><\/div>/i, preRenderedBody);
 

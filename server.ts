@@ -28,7 +28,7 @@ const app = express();
 const PORT = 3000;
 
 const BOT_UA_REGEX =
-  /(googlebot|adsbot-google|mediapartners-google|bingbot|slurp|duckduckbot|baiduspider|yandexbot|facebookexternalhit|facebot|meta-externalagent|twitterbot|linkedinbot|whatsapp|telegram|discord|slack|pinterest|skypeuripreview|viber|snapchat|embedly|applebot|crawler|spider|bot)/i;
+  /(googlebot|google-inspectiontool|googleother|storebot-google|apis-google|adsbot-google|mediapartners-google|bingbot|slurp|duckduckbot|baiduspider|yandexbot|facebookexternalhit|facebot|meta-externalagent|twitterbot|linkedinbot|whatsapp|telegram|discord|slack|pinterest|skypeuripreview|viber|snapchat|embedly|applebot|crawler|spider|bot)/i;
 
 // Body parser with support for large media / backup payloads
 app.use(express.json({ limit: '50mb' }));
@@ -470,13 +470,17 @@ async function startServer() {
 
     app.use(vite.middlewares);
   } else {
+    const resolveProdShellPath = () => {
+      const shell = path.resolve(__dirname, 'dist', 'app-shell.html');
+      return fs.existsSync(shell) ? shell : path.resolve(__dirname, 'dist', 'index.html');
+    };
     app.use(express.static(path.resolve(__dirname, 'dist')));
     app.get('/', async (req, res) => {
       if (maybeRedirectHome(req, res)) return;
       const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
       const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
       const baseUrl = `${protocol}://${host}`;
-      const distHtml = fs.readFileSync(path.resolve(__dirname, 'dist', 'index.html'), 'utf8');
+      const distHtml = fs.readFileSync(resolveProdShellPath(), 'utf8');
       const finalHtml = await injectSeoIntoHtml(distHtml, {
         type: 'home',
         baseUrl,
@@ -489,7 +493,7 @@ async function startServer() {
       const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
       const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
       const baseUrl = `${protocol}://${host}`;
-      const distHtml = fs.readFileSync(path.resolve(__dirname, 'dist', 'index.html'), 'utf8');
+      const distHtml = fs.readFileSync(resolveProdShellPath(), 'utf8');
       const finalHtml = await injectSeoIntoHtml(distHtml, {
         type: 'affiliate',
         slug: req.params.slug,
@@ -518,7 +522,7 @@ async function startServer() {
         const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
         const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
         const baseUrl = `${protocol}://${host}`;
-        const distHtml = fs.readFileSync(path.resolve(__dirname, 'dist', 'index.html'), 'utf8');
+        const distHtml = fs.readFileSync(resolveProdShellPath(), 'utf8');
         const finalHtml = await injectSeoIntoHtml(distHtml, {
           type,
           slug,
@@ -530,7 +534,7 @@ async function startServer() {
     );
     app.get('*', async (req, res) => {
       if (await handleGlobalRedirect(req, res)) return;
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+      res.sendFile(resolveProdShellPath());
     });
   }
 

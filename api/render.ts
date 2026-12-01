@@ -8,7 +8,7 @@ import {
 import { getEditionFromIsoCountry } from '../src/utils/countryEditions.js';
 
 const BOT_UA_REGEX =
-  /(googlebot|adsbot-google|mediapartners-google|bingbot|slurp|duckduckbot|baiduspider|yandexbot|facebookexternalhit|facebot|meta-externalagent|twitterbot|linkedinbot|whatsapp|telegram|discord|slack|pinterest|skypeuripreview|viber|snapchat|embedly|applebot|crawler|spider|bot)/i;
+  /(googlebot|google-inspectiontool|googleother|storebot-google|apis-google|adsbot-google|mediapartners-google|bingbot|slurp|duckduckbot|baiduspider|yandexbot|facebookexternalhit|facebot|meta-externalagent|twitterbot|linkedinbot|whatsapp|telegram|discord|slack|pinterest|skypeuripreview|viber|snapchat|embedly|applebot|crawler|spider|bot)/i;
 
 export default async function handler(req: any, res: any) {
   try {
@@ -95,17 +95,27 @@ export default async function handler(req: any, res: any) {
     }
 
     let templateHtml = '';
+    const appShellPath = path.join(process.cwd(), 'dist', 'app-shell.html');
     const distHtmlPath = path.join(process.cwd(), 'dist', 'index.html');
-    if (fs.existsSync(distHtmlPath)) {
+    if (fs.existsSync(appShellPath)) {
+      templateHtml = fs.readFileSync(appShellPath, 'utf8');
+    } else if (fs.existsSync(distHtmlPath)) {
       templateHtml = fs.readFileSync(distHtmlPath, 'utf8');
     } else {
-      const originRes = await fetch(`${baseUrl}/index.html`, {
+      const originRes = await fetch(`${baseUrl}/app-shell.html`, {
         headers: { 'x-alif-internal': '1' },
       });
-      if (!originRes.ok) {
-        throw new Error(`Unable to load base index.html (${originRes.status})`);
+      if (originRes.ok) {
+        templateHtml = await originRes.text();
+      } else {
+        const fallbackRes = await fetch(`${baseUrl}/index.html`, {
+          headers: { 'x-alif-internal': '1' },
+        });
+        if (!fallbackRes.ok) {
+          throw new Error(`Unable to load base HTML (${fallbackRes.status})`);
+        }
+        templateHtml = await fallbackRes.text();
       }
-      templateHtml = await originRes.text();
     }
 
     const isSearchQuery = Boolean(req.query?.search || req.query?.s);
