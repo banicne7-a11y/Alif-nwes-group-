@@ -80,6 +80,7 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
   const [isFeatured, setIsFeatured] = useState(false);
   const [status, setStatus] = useState<'published' | 'draft'>('published');
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [showMediaPicker, setShowMediaPicker] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -191,8 +192,9 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
     }
   };
 
-  const handleSaveProduct = (e: React.FormEvent) => {
+  const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProduct) return;
     if (!title.trim()) {
       toast.error('Please enter a product title.');
       return;
@@ -207,42 +209,60 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
       ? Number.parseInt(reviewCountInput.replace(/[^0-9]/g, ''), 10)
       : undefined;
 
-    db.saveAffiliateProduct({
-      id: editingId || undefined,
-      title: title.trim(),
-      brand: brand.trim(),
-      category: category.trim() || 'Tech & Gadgets',
-      amazonUrl: amazonUrl.trim(),
-      asin: (asin || extractAmazonAsin(amazonUrl)).trim().toUpperCase(),
-      price: price.trim(),
-      originalPrice: originalPrice.trim(),
-      badgeText: badgeText.trim(),
-      rating:
-        parsedRating !== undefined && Number.isFinite(parsedRating)
-          ? Math.min(5, Math.max(0, Math.round(parsedRating * 10) / 10))
-          : 0,
-      reviewCount:
-        parsedReviews !== undefined && Number.isFinite(parsedReviews)
-          ? Math.max(0, parsedReviews)
-          : 0,
-      description: description.trim(),
-      imageUrl: imageUrl.trim(),
-      isFeatured,
-      status,
-    });
+    setIsSavingProduct(true);
+    try {
+      const res = await db.saveAffiliateProductAsync({
+        id: editingId || undefined,
+        title: title.trim(),
+        brand: brand.trim(),
+        category: category.trim() || 'Tech & Gadgets',
+        amazonUrl: amazonUrl.trim(),
+        asin: (asin || extractAmazonAsin(amazonUrl)).trim().toUpperCase(),
+        price: price.trim(),
+        originalPrice: originalPrice.trim(),
+        badgeText: badgeText.trim(),
+        rating:
+          parsedRating !== undefined && Number.isFinite(parsedRating)
+            ? Math.min(5, Math.max(0, Math.round(parsedRating * 10) / 10))
+            : 0,
+        reviewCount:
+          parsedReviews !== undefined && Number.isFinite(parsedReviews)
+            ? Math.max(0, parsedReviews)
+            : 0,
+        description: description.trim(),
+        imageUrl: imageUrl.trim(),
+        isFeatured,
+        status,
+      });
 
-    toast.success(editingId ? 'Product updated on /affiliated-produts!' : 'Product added to /affiliated-produts!');
-    setIsModalOpen(false);
-    resetForm();
+      if (res.synced) {
+        toast.success(
+          editingId ? 'Product updated & saved to cloud!' : 'Product added & saved to /affiliated-produts!'
+        );
+        setIsModalOpen(false);
+        resetForm();
+      } else {
+        toast.error(
+          res.errorMessage ||
+            'লাইভ সার্ভারে সেভ হয়নি—Google দিয়ে Sign In করে আবার Save চাপুন (আপনার তথ্য মুছেনি)।'
+        );
+      }
+    } finally {
+      setIsSavingProduct(false);
+    }
   };
 
-  const handleToggleStatus = (item: AffiliateProduct) => {
+  const handleToggleStatus = async (item: AffiliateProduct) => {
     const nextStatus = item.status === 'published' ? 'draft' : 'published';
-    db.saveAffiliateProduct({
+    const res = await db.saveAffiliateProductAsync({
       ...item,
       status: nextStatus,
     });
-    toast.success(nextStatus === 'published' ? 'Product is now Live' : 'Product moved to Draft');
+    if (res.synced) {
+      toast.success(nextStatus === 'published' ? 'Product is now Live' : 'Product moved to Draft');
+    } else {
+      toast.error(res.errorMessage || 'স্ট্যাটাস ক্লাউডে আপডেট হয়নি—Google Sign In যাচাই করুন।');
+    }
   };
 
   const publishedCount = products.filter((p) => p.status === 'published').length;
@@ -493,6 +513,14 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
                           <span className="font-mono text-slate-400">ASIN {item.asin}</span>
                         </>
                       )}
+                      {db.isItemPendingSync('affiliateProducts', item.id) && (
+                        <>
+                          <span className="text-slate-300 dark:text-slate-700">·</span>
+                          <span className="text-rose-600 dark:text-rose-400 font-bold">
+                            Pending Cloud Sync
+                          </span>
+                        </>
+                      )}
                     </div>
 
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2">
@@ -617,10 +645,14 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          db.deleteAffiliateProduct(item.id);
+                        onClick={async () => {
+                          const res = await db.deleteAffiliateProductAsync(item.id);
                           setConfirmDeleteId(null);
-                          toast.success('Product deleted.');
+                          if (res.synced) {
+                            toast.success('Product deleted from live storefront.');
+                          } else {
+                            toast.error(res.errorMessage || 'সার্ভার থেকে ডিলিট হয়নি—Google Sign In যাচাই করুন।');
+                          }
                         }}
                         className="min-h-[44px] px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
                       >
@@ -1004,16 +1036,25 @@ export const AffiliateManagerView: React.FC<AffiliateManagerViewProps> = ({
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
+                  disabled={isSavingProduct}
                   onClick={() => setIsModalOpen(false)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold cursor-pointer"
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] px-6 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold cursor-pointer shadow-xs"
+                  disabled={isSavingProduct || uploadingImage}
+                  className="min-h-[44px] px-6 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-extrabold cursor-pointer shadow-xs inline-flex items-center gap-2"
                 >
-                  {editingId ? 'Save Changes' : 'Share to Storefront'}
+                  {isSavingProduct && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>
+                    {isSavingProduct
+                      ? 'Saving to Cloud...'
+                      : editingId
+                      ? 'Save Changes'
+                      : 'Share to Storefront'}
+                  </span>
                 </button>
               </div>
             </form>

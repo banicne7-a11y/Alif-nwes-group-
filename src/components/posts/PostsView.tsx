@@ -92,36 +92,71 @@ export const PostsView: React.FC<PostsViewProps> = ({
     );
   };
 
-  const handleApplyBulk = () => {
+  const handleApplyBulk = async () => {
     if (!bulkAction || selectedIds.length === 0) return;
 
-    if (bulkAction === 'publish') {
-      selectedIds.forEach((id) => {
+    let failCount = 0;
+    let firstErr: string | undefined;
+    for (const id of selectedIds) {
+      if (bulkAction === 'publish') {
         const p = db.getPostById(id);
-        if (p) db.savePost({ ...p, status: 'published' });
-      });
-    } else if (bulkAction === 'draft') {
-      selectedIds.forEach((id) => {
+        if (p) {
+          const r = await db.savePostAsync({ ...p, status: 'published' });
+          if (!r.synced) {
+            failCount++;
+            if (!firstErr) firstErr = r.errorMessage;
+          }
+        }
+      } else if (bulkAction === 'draft') {
         const p = db.getPostById(id);
-        if (p) db.savePost({ ...p, status: 'draft' });
-      });
-    } else if (bulkAction === 'trash') {
-      selectedIds.forEach((id) => db.deletePost(id));
-    } else if (bulkAction === 'duplicate') {
-      selectedIds.forEach((id) => db.duplicatePost(id));
+        if (p) {
+          const r = await db.savePostAsync({ ...p, status: 'draft' });
+          if (!r.synced) {
+            failCount++;
+            if (!firstErr) firstErr = r.errorMessage;
+          }
+        }
+      } else if (bulkAction === 'trash') {
+        const r = await db.deletePostAsync(id);
+        if (!r.synced) {
+          failCount++;
+          if (!firstErr) firstErr = r.errorMessage;
+        }
+      } else if (bulkAction === 'duplicate') {
+        const dup = db.duplicatePost(id);
+        if (dup) {
+          const r = await db.savePostAsync(dup);
+          if (!r.synced) {
+            failCount++;
+            if (!firstErr) firstErr = r.errorMessage;
+          }
+        }
+      }
     }
 
     const count = selectedIds.length;
     setSelectedIds([]);
     setBulkAction('');
     refreshPosts();
-    toast.success(`Bulk action "${bulkAction}" applied to ${count} posts`);
+    if (failCount === 0) {
+      toast.success(`Bulk action "${bulkAction}" applied & synced for ${count} posts`);
+    } else {
+      toast.error(firstErr || `${failCount}টি পোস্ট ক্লাউডে সেভ হয়নি—Google Sign In যাচাই করুন।`);
+    }
   };
 
-  const handleDuplicate = (id: string) => {
-    db.duplicatePost(id);
+  const handleDuplicate = async (id: string) => {
+    const dup = db.duplicatePost(id);
     refreshPosts();
-    toast.success('Article duplicated as draft');
+    if (dup) {
+      const res = await db.savePostAsync(dup);
+      refreshPosts();
+      if (res.synced) {
+        toast.success('Article duplicated as draft');
+      } else {
+        toast.error(res.errorMessage || 'ডুপ্লিকেট পোস্ট ক্লাউডে সেভ হয়নি—Google Sign In যাচাই করুন।');
+      }
+    }
   };
 
   const handleDelete = (id: string, title: string) => {
@@ -130,10 +165,14 @@ export const PostsView: React.FC<PostsViewProps> = ({
       message: `Are you sure you want to move "${title}" to Trash?`,
       confirmLabel: 'Move to Trash',
       isDestructive: true,
-      onConfirm: () => {
-        db.deletePost(id);
+      onConfirm: async () => {
+        const res = await db.deletePostAsync(id);
         refreshPosts();
-        toast.success(`"${title}" moved to Trash`);
+        if (res.synced) {
+          toast.success(`"${title}" moved to Trash`);
+        } else {
+          toast.error(res.errorMessage || 'সার্ভারে আপডেট হয়নি—Google Sign In যাচাই করুন।');
+        }
       },
     });
   };
@@ -143,14 +182,18 @@ export const PostsView: React.FC<PostsViewProps> = ({
       title: 'Restore Revision',
       message: `Restore article to revision from ${revision.timestamp}?`,
       confirmLabel: 'Restore Revision',
-      onConfirm: () => {
-        db.savePost({
+      onConfirm: async () => {
+        const res = await db.savePostAsync({
           ...post,
           title: revision.title,
         });
         refreshPosts();
         setRevisionsModalPost(null);
-        toast.success('Revision restored successfully');
+        if (res.synced) {
+          toast.success('Revision restored successfully');
+        } else {
+          toast.error(res.errorMessage || 'রিভিশন ক্লাউডে সেভ হয়নি—Google Sign In যাচাই করুন।');
+        }
       },
     });
   };
@@ -461,6 +504,11 @@ export const PostsView: React.FC<PostsViewProps> = ({
                       >
                         {post.status === 'pending_review' ? 'Needs Approval' : post.status}
                       </span>
+                      {db.isItemPendingSync('posts', post.id) && (
+                        <span className="block mt-1 text-[10px] font-bold text-rose-600">
+                          ⚠️ Pending Cloud Sync
+                        </span>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap text-xs text-slate-400">
                       {post.publishedAt}

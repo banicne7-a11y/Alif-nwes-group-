@@ -39,6 +39,32 @@ import {
 import { DEFAULT_RANK_SEO_SETTINGS } from '../utils/rankSeo';
 
 const STORAGE_KEY = 'alif_news_24_cms_db_v8';
+const PENDING_SYNC_KEY = 'alif_pending_cloud_sync_v1';
+
+interface PendingSyncMap {
+  posts: Record<string, string>;
+  affiliateProducts: Record<string, string>;
+  pages: Record<string, string>;
+  categories: Record<string, string>;
+  deletedPosts: Record<string, string>;
+  deletedAffiliateProducts: Record<string, string>;
+}
+
+const emptyPendingSync = (): PendingSyncMap => ({
+  posts: {},
+  affiliateProducts: {},
+  pages: {},
+  categories: {},
+  deletedPosts: {},
+  deletedAffiliateProducts: {},
+});
+
+export interface CloudMutationResult<T> {
+  item: T;
+  synced: boolean;
+  reason?: string;
+  errorMessage?: string;
+}
 
 export interface DatabaseState {
   posts: Post[];
@@ -1373,6 +1399,8 @@ class DatabaseService {
   private remoteCatsLoaded = false;
   private remoteAffiliateLoaded = false;
   private hasSsrAffiliateSeed = false;
+  private pendingSync: PendingSyncMap = emptyPendingSync();
+  private isFlushingPending = false;
   private static readonly CATEGORY_COLORS = [
     '#0284C7',
     '#6366F1',
@@ -1386,8 +1414,71 @@ class DatabaseService {
   ];
 
   constructor() {
+    this.pendingSync = this.loadPendingSync();
     this.state = this.loadFromStorage();
     this.initRealtimeSync();
+  }
+
+  private loadPendingSync(): PendingSyncMap {
+    if (typeof window === 'undefined') return emptyPendingSync();
+    try {
+      const raw = localStorage.getItem(PENDING_SYNC_KEY);
+      if (!raw) return emptyPendingSync();
+      const parsed = JSON.parse(raw);
+      return {
+        posts: parsed?.posts && typeof parsed.posts === 'object' ? parsed.posts : {},
+        affiliateProducts:
+          parsed?.affiliateProducts && typeof parsed.affiliateProducts === 'object' ? parsed.affiliateProducts : {},
+        pages: parsed?.pages && typeof parsed.pages === 'object' ? parsed.pages : {},
+        categories: parsed?.categories && typeof parsed.categories === 'object' ? parsed.categories : {},
+        deletedPosts: parsed?.deletedPosts && typeof parsed.deletedPosts === 'object' ? parsed.deletedPosts : {},
+        deletedAffiliateProducts:
+          parsed?.deletedAffiliateProducts && typeof parsed.deletedAffiliateProducts === 'object'
+            ? parsed.deletedAffiliateProducts
+            : {},
+      };
+    } catch {
+      return emptyPendingSync();
+    }
+  }
+
+  private savePendingSync(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify(this.pendingSync));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }
+
+  private markPending(bucket: keyof PendingSyncMap, id: string): void {
+    this.pendingSync[bucket][id] = new Date().toISOString();
+    this.savePendingSync();
+  }
+
+  private clearPending(bucket: keyof PendingSyncMap, id: string): void {
+    if (this.pendingSync[bucket][id]) {
+      delete this.pendingSync[bucket][id];
+      this.savePendingSync();
+    }
+  }
+
+  public isItemPendingSync(
+    bucket: 'posts' | 'affiliateProducts' | 'pages' | 'categories',
+    id: string
+  ): boolean {
+    return Boolean(this.pendingSync[bucket][id]);
+  }
+
+  public getPendingSyncCount(): number {
+    return (
+      Object.keys(this.pendingSync.posts).length +
+      Object.keys(this.pendingSync.affiliateProducts).length +
+      Object.keys(this.pendingSync.pages).length +
+      Object.keys(this.pendingSync.categories).length +
+      Object.keys(this.pendingSync.deletedPosts).length +
+      Object.keys(this.pendingSync.deletedAffiliateProducts).length
+    );
   }
 
   public subscribe(listener: () => void): () => void {
@@ -1413,12 +1504,36 @@ class DatabaseService {
   private initRealtimeSync(): void {
     firestoreSync.start({
       onPostsUpdate: (posts, firestoreInitialized) => {
-        this.state.posts = posts;
+        const deletedIds = this.pendingSync.deletedPosts;
+        const pendingIds = this.pendingSync.posts;
+        const filteredRemote = posts.filter((p) => !deletedIds[p.id]);
+        const localPending = this.state.posts.filter((p) => pendingIds[p.id]);
+        const byId = new Map<string, Post>();
+        for (const p of filteredRemote) {
+          byId.set(p.id, p);
+        }
+        for (const lp of localPending) {
+          byId.set(lp.id, lp);
+        }
+        const merged = Array.from(byId.values()).sort((a, b) =>
+          (b.updatedAt || b.publishedAt || '').localeCompare(a.updatedAt || a.publishedAt || '')
+        );
+        this.state.posts = merged;
         if (firestoreInitialized) this.remotePostsLoaded = true;
         this.save();
       },
       onCategoriesUpdate: (categories, firestoreInitialized) => {
-        this.state.categories = categories;
+        const pendingIds = this.pendingSync.categories;
+        const byId = new Map<string, Category>();
+        for (const c of categories) {
+          byId.set(c.id, c);
+        }
+        for (const lc of this.state.categories) {
+          if (pendingIds[lc.id] || !byId.has(lc.id)) {
+            if (pendingIds[lc.id]) byId.set(lc.id, lc);
+          }
+        }
+        this.state.categories = Array.from(byId.values());
         if (firestoreInitialized) this.remoteCatsLoaded = true;
         this.save();
       },
@@ -1427,7 +1542,15 @@ class DatabaseService {
         this.save();
       },
       onPagesUpdate: (pages) => {
-        this.state.pages = this.mergeUpgradedPolicyPages(pages);
+        const pendingIds = this.pendingSync.pages;
+        const byId = new Map<string, Page>();
+        for (const pg of pages) {
+          byId.set(pg.id, pg);
+        }
+        for (const lpg of this.state.pages) {
+          if (pendingIds[lpg.id]) byId.set(lpg.id, lpg);
+        }
+        this.state.pages = this.mergeUpgradedPolicyPages(Array.from(byId.values()));
         this.save();
         if (this.hasStaleOrMissingPolicyPages(pages)) {
           this.syncAdSensePolicyPages(false, true).catch(() => {});
@@ -1449,10 +1572,27 @@ class DatabaseService {
         if (firestoreInitialized) {
           this.remoteAffiliateLoaded = true;
         }
-        if (products.length > 0 || !this.hasSsrAffiliateSeed) {
-          this.state.affiliateProducts = products;
+        const deletedIds = this.pendingSync.deletedAffiliateProducts;
+        const pendingIds = this.pendingSync.affiliateProducts;
+        const filteredRemote = products.filter((p) => !deletedIds[p.id]);
+        const localPending = (this.state.affiliateProducts || []).filter((p) => pendingIds[p.id]);
+        if (filteredRemote.length > 0 || localPending.length > 0 || !this.hasSsrAffiliateSeed) {
+          const byId = new Map<string, AffiliateProduct>();
+          for (const p of filteredRemote) {
+            byId.set(p.id, p);
+          }
+          for (const lp of localPending) {
+            byId.set(lp.id, lp);
+          }
+          const merged = Array.from(byId.values()).sort((a, b) => {
+            if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) {
+              return b.isFeatured ? 1 : -1;
+            }
+            return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
+          });
+          this.state.affiliateProducts = merged;
           this.save();
-        } else if (firestoreInitialized && products.length === 0 && this.hasSsrAffiliateSeed) {
+        } else if (firestoreInitialized && filteredRemote.length === 0 && this.hasSsrAffiliateSeed) {
           // Keep SSR items until any REST verification settles unless admin explicitly deleted
           this.notifyListeners();
         }
@@ -1735,7 +1875,10 @@ class DatabaseService {
     };
   }
 
-  public savePost(postData: Partial<Post> & { title: string }): Post {
+  private prepareAndStorePostLocally(postData: Partial<Post> & { title: string }): {
+    post: Post;
+    createdCategories: Category[];
+  } {
     const isNew = !postData.id;
     const now = new Date().toISOString().replace('T', ' ').slice(0, 16);
 
@@ -1854,15 +1997,71 @@ class DatabaseService {
       this.logAction('Post Updated', `Updated article "${post.title}"`, 'info');
     }
 
+    this.markPending('posts', post.id);
+    this.clearPending('deletedPosts', post.id);
     this.save();
-    // Ensure every category assigned to this post exists in the categories list
+
+    const createdCategories: Category[] = [];
     for (const catName of post.categories || [post.category]) {
       if (catName && catName.trim()) {
-        this.saveCategory({ name: catName.trim() });
+        const cat = this.saveCategory({ name: catName.trim() });
+        createdCategories.push(cat);
       }
     }
-    firestoreSync.writeDoc('posts', post.id, sanitizePost(post)).catch(console.error);
+    return { post, createdCategories };
+  }
+
+  public savePost(postData: Partial<Post> & { title: string }): Post {
+    const { post } = this.prepareAndStorePostLocally(postData);
+    firestoreSync
+      .writeDocDetailed('posts', post.id, sanitizePost(post))
+      .then((res) => {
+        if (res.ok) {
+          this.clearPending('posts', post.id);
+          this.notifyListeners();
+        }
+      })
+      .catch(console.error);
     return post;
+  }
+
+  public async savePostAsync(postData: Partial<Post> & { title: string }): Promise<CloudMutationResult<Post>> {
+    const { post } = this.prepareAndStorePostLocally(postData);
+
+    // If featuredImage is an offline base64 data URI and Firebase admin is now connected, promote it to /api/media
+    if (post.featuredImage && post.featuredImage.startsWith('data:image/') && isFirebaseAdminUser()) {
+      try {
+        const uploaded = await this.addMediaItemAsync({
+          name: `${post.slug || post.id}.jpg`,
+          url: post.featuredImage,
+          type: 'image',
+          size: `${Math.max(1, Math.round((post.featuredImage.length * 3) / 4 / 1024))} KB (JPG)`,
+          dimensions: '',
+          format: 'image/jpeg',
+          altText: post.title,
+        });
+        if (uploaded.synced) {
+          post.featuredImage = `/api/media?id=${encodeURIComponent(uploaded.item.id)}`;
+          const idx = this.state.posts.findIndex((p) => p.id === post.id);
+          if (idx !== -1) this.state.posts[idx] = { ...post };
+          this.save();
+        }
+      } catch {
+        // Keep existing URL handling
+      }
+    }
+
+    const res = await firestoreSync.writeDocDetailed('posts', post.id, sanitizePost(post));
+    if (res.ok) {
+      this.clearPending('posts', post.id);
+      this.notifyListeners();
+    }
+    return {
+      item: post,
+      synced: res.ok,
+      reason: res.reason,
+      errorMessage: res.message,
+    };
   }
 
   public deletePost(id: string, forcePermanent = false): void {
@@ -1871,14 +2070,66 @@ class DatabaseService {
 
     if (post.status !== 'trash' && !forcePermanent) {
       post.status = 'trash';
+      this.markPending('posts', post.id);
       this.logAction('Post Moved to Trash', `Article "${post.title}" moved to trash.`, 'warning');
-      firestoreSync.writeDoc('posts', post.id, sanitizePost(post)).catch(console.error);
+      firestoreSync
+        .writeDocDetailed('posts', post.id, sanitizePost(post))
+        .then((res) => {
+          if (res.ok) {
+            this.clearPending('posts', post.id);
+            this.notifyListeners();
+          }
+        })
+        .catch(console.error);
     } else {
       this.state.posts = this.state.posts.filter((p) => p.id !== id);
+      this.clearPending('posts', id);
+      this.markPending('deletedPosts', id);
       this.logAction('Post Permanently Deleted', `Article "${post.title}" permanently removed.`, 'warning');
-      firestoreSync.deleteRemoteDoc('posts', id).catch(console.error);
+      firestoreSync
+        .deleteRemoteDocDetailed('posts', id)
+        .then((res) => {
+          if (res.ok) {
+            this.clearPending('deletedPosts', id);
+            this.notifyListeners();
+          }
+        })
+        .catch(console.error);
     }
     this.save();
+  }
+
+  public async deletePostAsync(
+    id: string,
+    forcePermanent = false
+  ): Promise<{ synced: boolean; errorMessage?: string }> {
+    const post = this.state.posts.find((p) => p.id === id);
+    if (!post) return { synced: true };
+
+    if (post.status !== 'trash' && !forcePermanent) {
+      post.status = 'trash';
+      this.markPending('posts', post.id);
+      this.logAction('Post Moved to Trash', `Article "${post.title}" moved to trash.`, 'warning');
+      this.save();
+      const res = await firestoreSync.writeDocDetailed('posts', post.id, sanitizePost(post));
+      if (res.ok) {
+        this.clearPending('posts', post.id);
+        this.notifyListeners();
+      }
+      return { synced: res.ok, errorMessage: res.message };
+    } else {
+      this.state.posts = this.state.posts.filter((p) => p.id !== id);
+      this.clearPending('posts', id);
+      this.markPending('deletedPosts', id);
+      this.logAction('Post Permanently Deleted', `Article "${post.title}" permanently removed.`, 'warning');
+      this.save();
+      const res = await firestoreSync.deleteRemoteDocDetailed('posts', id);
+      if (res.ok) {
+        this.clearPending('deletedPosts', id);
+        this.notifyListeners();
+      }
+      return { synced: res.ok, errorMessage: res.message };
+    }
   }
 
   public duplicatePost(id: string): Post | undefined {
@@ -1939,10 +2190,17 @@ class DatabaseService {
           name: cleanName,
           slug: cleanSlug,
         };
+        const updatedCat = this.state.categories[idx];
+        this.markPending('categories', updatedCat.id);
         this.logAction('Category Updated', `Updated category "${cleanName}"`);
         this.save();
-        firestoreSync.writeDoc('categories', this.state.categories[idx].id, sanitizeCategory(this.state.categories[idx])).catch(console.error);
-        return this.state.categories[idx];
+        firestoreSync
+          .writeDocDetailed('categories', updatedCat.id, sanitizeCategory(updatedCat))
+          .then((res) => {
+            if (res.ok) this.clearPending('categories', updatedCat.id);
+          })
+          .catch(console.error);
+        return updatedCat;
       }
     }
 
@@ -1969,9 +2227,15 @@ class DatabaseService {
       metaDescription: catData.metaDescription,
     };
     this.state.categories.push(newCat);
+    this.markPending('categories', newCat.id);
     this.logAction('Category Created', `Created category "${newCat.name}"`);
     this.save();
-    firestoreSync.writeDoc('categories', newCat.id, sanitizeCategory(newCat)).catch(console.error);
+    firestoreSync
+      .writeDocDetailed('categories', newCat.id, sanitizeCategory(newCat))
+      .then((res) => {
+        if (res.ok) this.clearPending('categories', newCat.id);
+      })
+      .catch(console.error);
     return newCat;
   }
 
@@ -2371,16 +2635,17 @@ class DatabaseService {
     return this.state.pages;
   }
 
-  public savePage(pageData: Partial<Page> & { title: string }): Page {
+  private prepareAndStorePageLocally(pageData: Partial<Page> & { title: string }): Page {
     const now = new Date().toISOString().slice(0, 10);
     if (pageData.id) {
       const idx = this.state.pages.findIndex((p) => p.id === pageData.id);
       if (idx !== -1) {
         this.state.pages[idx] = { ...this.state.pages[idx], ...pageData, updatedAt: now };
+        const updatedPage = this.state.pages[idx];
+        this.markPending('pages', updatedPage.id);
         this.logAction('Page Updated', `Updated static page "${pageData.title}"`);
         this.save();
-        firestoreSync.writeDoc('pages', this.state.pages[idx].id, sanitizePage(this.state.pages[idx])).catch(console.error);
-        return this.state.pages[idx];
+        return updatedPage;
       }
     }
     const newPage: Page = {
@@ -2397,22 +2662,57 @@ class DatabaseService {
       seoDescription: pageData.seoDescription,
     };
     this.state.pages.push(newPage);
+    this.markPending('pages', newPage.id);
     this.logAction('Page Created', `Created page "${newPage.title}" (Show in Menu: ${newPage.showInMenu ? 'Yes' : 'No'})`);
     this.save();
-    firestoreSync.writeDoc('pages', newPage.id, sanitizePage(newPage)).catch(console.error);
     return newPage;
+  }
+
+  public savePage(pageData: Partial<Page> & { title: string }): Page {
+    const page = this.prepareAndStorePageLocally(pageData);
+    firestoreSync
+      .writeDocDetailed('pages', page.id, sanitizePage(page))
+      .then((res) => {
+        if (res.ok) {
+          this.clearPending('pages', page.id);
+          this.notifyListeners();
+        }
+      })
+      .catch(console.error);
+    return page;
+  }
+
+  public async savePageAsync(pageData: Partial<Page> & { title: string }): Promise<CloudMutationResult<Page>> {
+    const page = this.prepareAndStorePageLocally(pageData);
+    const res = await firestoreSync.writeDocDetailed('pages', page.id, sanitizePage(page));
+    if (res.ok) {
+      this.clearPending('pages', page.id);
+      this.notifyListeners();
+    }
+    return {
+      item: page,
+      synced: res.ok,
+      reason: res.reason,
+      errorMessage: res.message,
+    };
   }
 
   public togglePageMenuVisibility(id: string): Page | undefined {
     const page = this.state.pages.find((p) => p.id === id);
     if (page) {
       page.showInMenu = !page.showInMenu;
+      this.markPending('pages', page.id);
       this.logAction(
         page.showInMenu ? 'Page Added to Menu' : 'Page Hidden from Menu',
         `Page "${page.title}" is now ${page.showInMenu ? 'visible in the navigation menu' : 'hidden from the navigation menu'}`
       );
       this.save();
-      firestoreSync.writeDoc('pages', page.id, sanitizePage(page)).catch(console.error);
+      firestoreSync
+        .writeDocDetailed('pages', page.id, sanitizePage(page))
+        .then((res) => {
+          if (res.ok) this.clearPending('pages', page.id);
+        })
+        .catch(console.error);
       return page;
     }
     return undefined;
@@ -2421,11 +2721,25 @@ class DatabaseService {
   public deletePage(id: string): void {
     const page = this.state.pages.find((p) => p.id === id);
     this.state.pages = this.state.pages.filter((p) => p.id !== id);
+    this.clearPending('pages', id);
     if (page) {
       this.logAction('Page Deleted', `Deleted page "${page.title}"`, 'warning');
       this.save();
-      firestoreSync.deleteRemoteDoc('pages', id).catch(console.error);
+      firestoreSync.deleteRemoteDocDetailed('pages', id).catch(console.error);
     }
+  }
+
+  public async deletePageAsync(id: string): Promise<{ synced: boolean; errorMessage?: string }> {
+    const page = this.state.pages.find((p) => p.id === id);
+    this.state.pages = this.state.pages.filter((p) => p.id !== id);
+    this.clearPending('pages', id);
+    if (page) {
+      this.logAction('Page Deleted', `Deleted page "${page.title}"`, 'warning');
+      this.save();
+      const res = await firestoreSync.deleteRemoteDocDetailed('pages', id);
+      return { synced: res.ok, errorMessage: res.message };
+    }
+    return { synced: true };
   }
 
   private isLegacyStubPage(existing: Page | undefined, defPage?: Page): boolean {
@@ -2830,7 +3144,7 @@ class DatabaseService {
     return Array.isArray(this.state.affiliateProducts) ? this.state.affiliateProducts : [];
   }
 
-  public saveAffiliateProduct(
+  private prepareAndStoreAffiliateLocally(
     productData: Partial<AffiliateProduct> & { title: string; amazonUrl: string }
   ): AffiliateProduct {
     const now = new Date().toISOString();
@@ -2847,11 +3161,10 @@ class DatabaseService {
         const nextList = [...list];
         nextList[idx] = updated;
         this.state.affiliateProducts = nextList;
+        this.markPending('affiliateProducts', updated.id);
+        this.clearPending('deletedAffiliateProducts', updated.id);
         this.logAction('Affiliate Product Updated', `Updated "${updated.title}"`);
         this.save();
-        firestoreSync
-          .writeDoc('affiliate_products', updated.id, sanitizeAffiliateProduct(updated))
-          .catch(console.error);
         return updated;
       }
     }
@@ -2885,23 +3198,208 @@ class DatabaseService {
     };
 
     this.state.affiliateProducts = [newProduct, ...list];
+    this.markPending('affiliateProducts', newProduct.id);
+    this.clearPending('deletedAffiliateProducts', newProduct.id);
     this.logAction('Affiliate Product Added', `Shared Amazon product "${newProduct.title}"`, 'success');
     this.save();
-    firestoreSync
-      .writeDoc('affiliate_products', newProduct.id, sanitizeAffiliateProduct(newProduct))
-      .catch(console.error);
     return newProduct;
+  }
+
+  public saveAffiliateProduct(
+    productData: Partial<AffiliateProduct> & { title: string; amazonUrl: string }
+  ): AffiliateProduct {
+    const item = this.prepareAndStoreAffiliateLocally(productData);
+    firestoreSync
+      .writeDocDetailed('affiliate_products', item.id, sanitizeAffiliateProduct(item))
+      .then((res) => {
+        if (res.ok) {
+          this.clearPending('affiliateProducts', item.id);
+          this.notifyListeners();
+        }
+      })
+      .catch(console.error);
+    return item;
+  }
+
+  public async saveAffiliateProductAsync(
+    productData: Partial<AffiliateProduct> & { title: string; amazonUrl: string }
+  ): Promise<CloudMutationResult<AffiliateProduct>> {
+    const item = this.prepareAndStoreAffiliateLocally(productData);
+
+    // Promote offline data:image/ URL to /api/media?id=... when connected
+    if (item.imageUrl && item.imageUrl.startsWith('data:image/') && isFirebaseAdminUser()) {
+      try {
+        const uploaded = await this.addMediaItemAsync({
+          name: `${item.id}.jpg`,
+          url: item.imageUrl,
+          type: 'image',
+          size: `${Math.max(1, Math.round((item.imageUrl.length * 3) / 4 / 1024))} KB (JPG)`,
+          dimensions: '',
+          format: 'image/jpeg',
+          altText: item.title,
+        });
+        if (uploaded.synced) {
+          item.imageUrl = `/api/media?id=${encodeURIComponent(uploaded.item.id)}`;
+          const list = this.getAffiliateProducts();
+          const idx = list.findIndex((p) => p.id === item.id);
+          if (idx !== -1) {
+            const next = [...list];
+            next[idx] = { ...item };
+            this.state.affiliateProducts = next;
+            this.save();
+          }
+        }
+      } catch {
+        // Fallback keeps valid <=450k data URI
+      }
+    }
+
+    const res = await firestoreSync.writeDocDetailed(
+      'affiliate_products',
+      item.id,
+      sanitizeAffiliateProduct(item)
+    );
+    if (res.ok) {
+      this.clearPending('affiliateProducts', item.id);
+      this.notifyListeners();
+    }
+    return {
+      item,
+      synced: res.ok,
+      reason: res.reason,
+      errorMessage: res.message,
+    };
   }
 
   public deleteAffiliateProduct(id: string): void {
     const list = this.getAffiliateProducts();
     const target = list.find((p) => p.id === id);
     this.state.affiliateProducts = list.filter((p) => p.id !== id);
+    this.clearPending('affiliateProducts', id);
+    this.markPending('deletedAffiliateProducts', id);
     if (target) {
       this.logAction('Affiliate Product Deleted', `Removed "${target.title}"`, 'warning');
     }
     this.save();
-    firestoreSync.deleteRemoteDoc('affiliate_products', id).catch(console.error);
+    firestoreSync
+      .deleteRemoteDocDetailed('affiliate_products', id)
+      .then((res) => {
+        if (res.ok) {
+          this.clearPending('deletedAffiliateProducts', id);
+          this.notifyListeners();
+        }
+      })
+      .catch(console.error);
+  }
+
+  public async deleteAffiliateProductAsync(id: string): Promise<{ synced: boolean; errorMessage?: string }> {
+    const list = this.getAffiliateProducts();
+    const target = list.find((p) => p.id === id);
+    this.state.affiliateProducts = list.filter((p) => p.id !== id);
+    this.clearPending('affiliateProducts', id);
+    this.markPending('deletedAffiliateProducts', id);
+    if (target) {
+      this.logAction('Affiliate Product Deleted', `Removed "${target.title}"`, 'warning');
+    }
+    this.save();
+    const res = await firestoreSync.deleteRemoteDocDetailed('affiliate_products', id);
+    if (res.ok) {
+      this.clearPending('deletedAffiliateProducts', id);
+      this.notifyListeners();
+    }
+    return { synced: res.ok, errorMessage: res.message };
+  }
+
+  public async syncPendingItemsToCloud(): Promise<{ synced: number; failed: number }> {
+    if (this.isFlushingPending || this.getPendingSyncCount() === 0) {
+      return { synced: 0, failed: 0 };
+    }
+    if (!isFirebaseAdminUser()) {
+      return { synced: 0, failed: this.getPendingSyncCount() };
+    }
+    this.isFlushingPending = true;
+    let synced = 0;
+    let failed = 0;
+    try {
+      for (const catId of Object.keys(this.pendingSync.categories)) {
+        const cat = this.state.categories.find((c) => c.id === catId);
+        if (!cat) {
+          this.clearPending('categories', catId);
+          continue;
+        }
+        const res = await firestoreSync.writeDocDetailed('categories', cat.id, sanitizeCategory(cat));
+        if (res.ok) {
+          this.clearPending('categories', catId);
+          synced++;
+        } else {
+          failed++;
+        }
+      }
+
+      for (const pageId of Object.keys(this.pendingSync.pages)) {
+        const pg = this.state.pages.find((p) => p.id === pageId);
+        if (!pg) {
+          this.clearPending('pages', pageId);
+          continue;
+        }
+        const res = await firestoreSync.writeDocDetailed('pages', pg.id, sanitizePage(pg));
+        if (res.ok) {
+          this.clearPending('pages', pageId);
+          synced++;
+        } else {
+          failed++;
+        }
+      }
+
+      for (const postId of Object.keys(this.pendingSync.posts)) {
+        const post = this.state.posts.find((p) => p.id === postId);
+        if (!post) {
+          this.clearPending('posts', postId);
+          continue;
+        }
+        const saveRes = await this.savePostAsync(post);
+        if (saveRes.synced) synced++;
+        else failed++;
+      }
+
+      for (const prodId of Object.keys(this.pendingSync.affiliateProducts)) {
+        const prod = this.getAffiliateProducts().find((p) => p.id === prodId);
+        if (!prod) {
+          this.clearPending('affiliateProducts', prodId);
+          continue;
+        }
+        const saveRes = await this.saveAffiliateProductAsync(prod);
+        if (saveRes.synced) synced++;
+        else failed++;
+      }
+
+      for (const delPostId of Object.keys(this.pendingSync.deletedPosts)) {
+        const res = await firestoreSync.deleteRemoteDocDetailed('posts', delPostId);
+        if (res.ok) {
+          this.clearPending('deletedPosts', delPostId);
+          synced++;
+        } else {
+          failed++;
+        }
+      }
+
+      for (const delAffId of Object.keys(this.pendingSync.deletedAffiliateProducts)) {
+        const res = await firestoreSync.deleteRemoteDocDetailed('affiliate_products', delAffId);
+        if (res.ok) {
+          this.clearPending('deletedAffiliateProducts', delAffId);
+          synced++;
+        } else {
+          failed++;
+        }
+      }
+
+      if (synced > 0) {
+        this.notifyListeners();
+      }
+      return { synced, failed };
+    } finally {
+      this.isFlushingPending = false;
+    }
   }
 
   public incrementAffiliateClick(id: string): void {

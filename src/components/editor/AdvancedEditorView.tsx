@@ -160,6 +160,7 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
 
   // Gallery Image Upload & Library Picker state
   const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [imagePreviewFallback, setImagePreviewFallback] = useState('');
   const [showMediaPicker, setShowMediaPicker] = useState(false);
   const [uploadingBlockId, setUploadingBlockId] = useState<string | null>(null);
@@ -1515,8 +1516,9 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
     }
   };
 
-  // Save Post
+  // Save Post (awaits Firestore cloud confirmation before leaving editor)
   const handleSave = (targetStatus?: PostStatus) => {
+    if (isSaving) return;
     if (!title.trim()) {
       toast.error('Please enter a post title.');
       return;
@@ -1524,78 +1526,92 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
 
     const finalStatus: PostStatus = targetStatus || status;
 
-    const doSave = () => {
-      const pendingTags = newTagInput
-        .split(/[,\n]+/)
-        .map((t) => t.replace(/^#+/, '').trim())
-        .filter(Boolean);
-      const mergedTags = Array.from(new Set([...selectedTags, ...pendingTags]));
-      pendingTags.forEach((t) => db.saveTag(t));
+    const doSave = async () => {
+      if (isSaving) return;
+      setIsSaving(true);
+      try {
+        const pendingTags = newTagInput
+          .split(/[,\n]+/)
+          .map((t) => t.replace(/^#+/, '').trim())
+          .filter(Boolean);
+        const mergedTags = Array.from(new Set([...selectedTags, ...pendingTags]));
+        pendingTags.forEach((t) => db.saveTag(t));
 
-      const parsedExpressBlocks =
-        expressMode && expressBodyText.trim() ? parseTextToEditorBlocks(expressBodyText) : blocks;
-      const finalBlocks = parsedExpressBlocks.length > 0 ? parsedExpressBlocks : blocks;
-      const rawLead = String(finalBlocks.find((b) => b.type === 'paragraph')?.content || finalBlocks[0]?.content || title);
-      const cleanExcerpt = smartExcerpt(subtitle || rawLead, 158) || smartExcerpt(title, 158);
-      const cleanSlug =
-        slug ||
-        title
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/(^-|-$)/g, '');
+        const parsedExpressBlocks =
+          expressMode && expressBodyText.trim() ? parseTextToEditorBlocks(expressBodyText) : blocks;
+        const finalBlocks = parsedExpressBlocks.length > 0 ? parsedExpressBlocks : blocks;
+        const rawLead = String(finalBlocks.find((b) => b.type === 'paragraph')?.content || finalBlocks[0]?.content || title);
+        const cleanExcerpt = smartExcerpt(subtitle || rawLead, 158) || smartExcerpt(title, 158);
+        const cleanSlug =
+          slug ||
+          title
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/(^-|-$)/g, '');
 
-      const saved = db.savePost({
-        id: postToEdit?.id,
-        title,
-        subtitle,
-        slug: cleanSlug,
-        blocks: finalBlocks,
-        content: finalBlocks.map((b) => (typeof b.content === 'string' ? b.content : '')).join('\n\n'),
-        excerpt: cleanExcerpt || title,
-        category: selectedCategories[0] || 'Business',
-        categories: selectedCategories,
-        tags: mergedTags,
-        featuredImage,
-        status: finalStatus,
-        targetCountry,
-        author: {
-          id: authorId || currentUser.id,
-          name: authorName.trim() || 'Alif News 24 Desk',
-          avatar: authorAvatar || currentUser.avatar,
-          role: (authorRole.trim() || currentUser.role || 'Correspondent') as any,
-        },
-        scheduledAt: finalStatus === 'scheduled' ? scheduledAt : undefined,
-        isBreaking,
-        isTrending,
-        isEditorPick,
-        isHomepageSlider,
-        isAiGenerated,
-        aiApprovalStatus: isAiGenerated ? (finalStatus === 'published' ? 'approved' : 'pending') : 'approved',
-        editorialNotes,
-        seo: {
-          title: seoTitle || title,
-          description: seoDescription || cleanExcerpt || title,
-          focusKeyword: seoFocusKeyword || category,
-          secondaryKeywords,
-          canonicalUrl: canonicalUrl.trim() || undefined,
-          score: seoScore,
-          metaRobots,
-          schemaType,
-          ogTitle: ogTitle.trim() || undefined,
-          ogDescription: ogDescription.trim() || undefined,
-          ogImage: ogImage.trim() || undefined,
-          twitterCardType,
-          featuredImageAlt: featuredImageAlt.trim() || undefined,
-          breadcrumbTitle: breadcrumbTitle.trim() || undefined,
-          isPillarContent,
-          faqItems: faqItems.filter((f) => f.question.trim() || f.answer.trim()),
-          howToSteps: howToSteps.filter((s) => s.title.trim() || s.description.trim()),
-          redirectUrl: redirectUrl.trim() || undefined,
-          redirectType: redirectUrl.trim() ? redirectType : undefined,
-        },
-      });
-      toast.success(`Article "${title}" saved as ${finalStatus}!`);
-      onSaved(saved);
+        const res = await db.savePostAsync({
+          id: postToEdit?.id,
+          title,
+          subtitle,
+          slug: cleanSlug,
+          blocks: finalBlocks,
+          content: finalBlocks.map((b) => (typeof b.content === 'string' ? b.content : '')).join('\n\n'),
+          excerpt: cleanExcerpt || title,
+          category: selectedCategories[0] || 'Business',
+          categories: selectedCategories,
+          tags: mergedTags,
+          featuredImage,
+          status: finalStatus,
+          targetCountry,
+          author: {
+            id: authorId || currentUser.id,
+            name: authorName.trim() || 'Alif News 24 Desk',
+            avatar: authorAvatar || currentUser.avatar,
+            role: (authorRole.trim() || currentUser.role || 'Correspondent') as any,
+          },
+          scheduledAt: finalStatus === 'scheduled' ? scheduledAt : undefined,
+          isBreaking,
+          isTrending,
+          isEditorPick,
+          isHomepageSlider,
+          isAiGenerated,
+          aiApprovalStatus: isAiGenerated ? (finalStatus === 'published' ? 'approved' : 'pending') : 'approved',
+          editorialNotes,
+          seo: {
+            title: seoTitle || title,
+            description: seoDescription || cleanExcerpt || title,
+            focusKeyword: seoFocusKeyword || category,
+            secondaryKeywords,
+            canonicalUrl: canonicalUrl.trim() || undefined,
+            score: seoScore,
+            metaRobots,
+            schemaType,
+            ogTitle: ogTitle.trim() || undefined,
+            ogDescription: ogDescription.trim() || undefined,
+            ogImage: ogImage.trim() || undefined,
+            twitterCardType,
+            featuredImageAlt: featuredImageAlt.trim() || undefined,
+            breadcrumbTitle: breadcrumbTitle.trim() || undefined,
+            isPillarContent,
+            faqItems: faqItems.filter((f) => f.question.trim() || f.answer.trim()),
+            howToSteps: howToSteps.filter((s) => s.title.trim() || s.description.trim()),
+            redirectUrl: redirectUrl.trim() || undefined,
+            redirectType: redirectUrl.trim() ? redirectType : undefined,
+          },
+        });
+
+        if (res.synced) {
+          toast.success(`Article "${title}" saved & synced to cloud as ${finalStatus}!`);
+          onSaved(res.item);
+        } else {
+          toast.error(
+            res.errorMessage ||
+              'সার্ভারে সেভ হয়নি! অনুগ্রহ করে Google দিয়ে Sign In করে আবার Publish/Save চাপুন (আপনার লেখা এখানেই আছে)।'
+          );
+        }
+      } finally {
+        setIsSaving(false);
+      }
     };
 
     // Enforce prompt requirement: If AI generated, must require editorial approval before publishing!
@@ -1604,12 +1620,14 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
         title: 'Editorial Approval Guardrail',
         message: 'This article was AI-generated. Do you certify that facts, citations, and editorial guidelines have been thoroughly reviewed and approved for public broadcast?',
         confirmLabel: 'Certify & Publish',
-        onConfirm: doSave,
+        onConfirm: () => {
+          void doSave();
+        },
       });
       return;
     }
 
-    doSave();
+    void doSave();
   };
 
   return (
@@ -1694,17 +1712,19 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
               </button>
               <button
                 onClick={() => handleSave('draft')}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+                disabled={isSaving}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Save Draft</span>
+                <span>{isSaving ? 'Saving...' : 'Save Draft'}</span>
               </button>
               <button
                 onClick={() => handleSave('published')}
-                className="flex items-center gap-1.5 px-4 py-2 bg-[#00C5FF] hover:bg-cyan-500 text-slate-950 rounded-xl text-xs font-extrabold transition-all shadow-md shadow-cyan-500/20 cursor-pointer"
+                disabled={isSaving}
+                className="flex items-center gap-1.5 px-4 py-2 bg-[#00C5FF] hover:bg-cyan-500 disabled:opacity-60 text-slate-950 rounded-xl text-xs font-extrabold transition-all shadow-md shadow-cyan-500/20 cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>Publish</span>
+                <span>{isSaving ? 'Saving...' : 'Publish'}</span>
               </button>
             </>
           )}
@@ -2658,11 +2678,12 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
           <div className="sticky bottom-3 z-30 bg-white/95 backdrop-blur-md p-3 rounded-2xl border border-slate-200 shadow-xl flex items-center gap-2.5">
             <button
               type="button"
+              disabled={isSaving}
               onClick={() => handleSave('draft')}
-              className="min-h-[48px] px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+              className="min-h-[48px] px-4 py-2.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-800 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Save className="w-4 h-4" />
-              <span>Draft</span>
+              <span>{isSaving ? 'Saving...' : 'Draft'}</span>
             </button>
             <button
               type="button"
@@ -2674,11 +2695,12 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
             </button>
             <button
               type="button"
+              disabled={isSaving}
               onClick={() => handleSave('published')}
-              className="flex-1 min-h-[48px] px-5 py-2.5 bg-[#00C5FF] hover:bg-cyan-400 text-slate-950 rounded-xl text-sm font-black flex items-center justify-center gap-2 shadow-md shadow-cyan-500/20 cursor-pointer"
+              className="flex-1 min-h-[48px] px-5 py-2.5 bg-[#00C5FF] hover:bg-cyan-400 disabled:opacity-60 text-slate-950 rounded-xl text-sm font-black flex items-center justify-center gap-2 shadow-md shadow-cyan-500/20 cursor-pointer"
             >
               <Send className="w-4 h-4" />
-              <span>Publish Live Now</span>
+              <span>{isSaving ? 'Cloud-এ সেভ হচ্ছে...' : 'Publish Live Now'}</span>
             </button>
           </div>
         </div>

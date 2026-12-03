@@ -38,6 +38,7 @@ export const PagesView: React.FC<PagesViewProps> = ({ onOpenPublicPage }) => {
   const [showInFooter, setShowInFooter] = useState(true);
   const [seoTitle, setSeoTitle] = useState('');
   const [seoDescription, setSeoDescription] = useState('');
+  const [isSavingPage, setIsSavingPage] = useState(false);
 
   const refreshPages = () => {
     setPages([...db.getPages()]);
@@ -78,29 +79,39 @@ export const PagesView: React.FC<PagesViewProps> = ({ onOpenPublicPage }) => {
     setModalOpen(true);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingPage) return;
     if (!title.trim()) {
       toast.error('Please enter a page title.');
       return;
     }
 
-    const saved = db.savePage({
-      id: editingPage ? editingPage.id : undefined,
-      title: title.trim(),
-      slug: slug.trim() || title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
-      template,
-      content,
-      status,
-      showInMenu,
-      showInFooter,
-      seoTitle: seoTitle.trim() || title,
-      seoDescription: seoDescription.trim(),
-    });
+    setIsSavingPage(true);
+    try {
+      const res = await db.savePageAsync({
+        id: editingPage ? editingPage.id : undefined,
+        title: title.trim(),
+        slug: slug.trim() || title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
+        template,
+        content,
+        status,
+        showInMenu,
+        showInFooter,
+        seoTitle: seoTitle.trim() || title,
+        seoDescription: seoDescription.trim(),
+      });
 
-    setModalOpen(false);
-    refreshPages();
-    toast.success(`Page "${saved.title}" saved successfully`);
+      refreshPages();
+      if (res.synced) {
+        setModalOpen(false);
+        toast.success(`Page "${res.item.title}" saved & synced to cloud`);
+      } else {
+        toast.error(res.errorMessage || 'পেজটি ক্লাউডে সেভ হয়নি—Google দিয়ে Sign In করে আবার Save চাপুন।');
+      }
+    } finally {
+      setIsSavingPage(false);
+    }
   };
 
   const handleToggleMenuVisibility = (id: string, e?: React.MouseEvent) => {
@@ -112,11 +123,15 @@ export const PagesView: React.FC<PagesViewProps> = ({ onOpenPublicPage }) => {
     }
   };
 
-  const handleToggleFooterVisibility = (page: Page, e?: React.MouseEvent) => {
+  const handleToggleFooterVisibility = async (page: Page, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const updated = db.savePage({ ...page, showInFooter: !page.showInFooter });
+    const res = await db.savePageAsync({ ...page, showInFooter: !page.showInFooter });
     refreshPages();
-    toast.info(updated.showInFooter ? `"${updated.title}" shown in Footer` : `"${updated.title}" hidden from Footer`);
+    if (res.synced) {
+      toast.info(res.item.showInFooter ? `"${res.item.title}" shown in Footer` : `"${res.item.title}" hidden from Footer`);
+    } else {
+      toast.error(res.errorMessage || 'ক্লাউডে আপডেট হয়নি—Google Sign In যাচাই করুন।');
+    }
   };
 
   const handleDelete = (id: string, pageTitle: string) => {
@@ -125,10 +140,14 @@ export const PagesView: React.FC<PagesViewProps> = ({ onOpenPublicPage }) => {
       message: `Are you sure you want to delete page "${pageTitle}"?`,
       confirmLabel: 'Delete Page',
       isDestructive: true,
-      onConfirm: () => {
-        db.deletePage(id);
+      onConfirm: async () => {
+        const res = await db.deletePageAsync(id);
         refreshPages();
-        toast.success(`Page "${pageTitle}" deleted`);
+        if (res.synced) {
+          toast.success(`Page "${pageTitle}" deleted`);
+        } else {
+          toast.error(res.errorMessage || 'সার্ভার থেকে ডিলিট হয়নি—Google Sign In যাচাই করুন।');
+        }
       },
     });
   };
@@ -475,9 +494,10 @@ export const PagesView: React.FC<PagesViewProps> = ({ onOpenPublicPage }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs"
+                  disabled={isSavingPage}
+                  className="px-5 py-2 font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg shadow-xs cursor-pointer"
                 >
-                  {editingPage ? 'Save Changes' : 'Publish Page'}
+                  {isSavingPage ? 'Saving...' : editingPage ? 'Save Changes' : 'Publish Page'}
                 </button>
               </div>
             </form>

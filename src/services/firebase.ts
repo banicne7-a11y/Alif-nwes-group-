@@ -27,6 +27,37 @@ export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(fireb
 // Initialize Auth
 export const auth = getAuth(firebaseApp);
 
+let authReadyPromise: Promise<FirebaseUser | null> | null = null;
+export function waitForAuthReady(timeoutMs = 2500): Promise<FirebaseUser | null> {
+  if (typeof window === 'undefined') return Promise.resolve(auth.currentUser);
+  if (auth.currentUser) return Promise.resolve(auth.currentUser);
+  if (!authReadyPromise) {
+    authReadyPromise = new Promise<FirebaseUser | null>((resolve) => {
+      let settled = false;
+      const finish = (user: FirebaseUser | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(user);
+      };
+      const timer = setTimeout(() => finish(auth.currentUser), timeoutMs);
+      const anyAuth = auth as any;
+      if (typeof anyAuth.authStateReady === 'function') {
+        anyAuth
+          .authStateReady()
+          .then(() => finish(auth.currentUser))
+          .catch(() => finish(auth.currentUser));
+      } else {
+        const unsub = onAuthStateChanged(auth, (user) => {
+          unsub();
+          finish(user);
+        });
+      }
+    });
+  }
+  return authReadyPromise;
+}
+
 // Initialize Firestore targeting the provisioned database ID with multi-tab IndexedDB persistence
 function createFirestoreInstance(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId || undefined;

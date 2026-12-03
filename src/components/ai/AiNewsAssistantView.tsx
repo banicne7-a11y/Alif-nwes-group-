@@ -60,6 +60,7 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
   const [quickDraftCategory, setQuickDraftCategory] = useState('Business');
   const [quickNewCategoryInput, setQuickNewCategoryInput] = useState('');
   const [quickDraftBreaking, setQuickDraftBreaking] = useState(true);
+  const [isPublishingQuick, setIsPublishingQuick] = useState(false);
 
   // Classic AI workspace state
   const [prompt, setPrompt] = useState('');
@@ -177,7 +178,7 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
           ? trend.picture
           : 'https://images.unsplash.com/photo-1585829365295-ab7cd400c167?w=1200&auto=format&fit=crop&q=80';
 
-      const newPost = db.savePost({
+      const saveRes = await db.savePostAsync({
         title: d.title || analysis?.suggestedTitle || trend.title,
         subtitle: d.subtitle || cleanExcerpt || '',
         slug: d.slug || undefined,
@@ -201,6 +202,7 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
           score: 88,
         },
       });
+      const newPost = saveRes.item;
 
       setPosts([...db.getPosts()]);
       if (mode === 'quick') {
@@ -211,9 +213,13 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
         setQuickDraftBreaking(true);
         toast.success(`✅ খসড়া রেডি! রিভিউ করে ১ ক্লিকেই Publish করুন।`);
       } else {
-        toast.success(
-          `✅ "${newPost.title}" খসড়া তৈরি হয়েছে (${COUNTRY_EDITIONS[selectedTrendCountry].flag} /${selectedTrendCountry}/)!`
-        );
+        if (!saveRes.synced) {
+          toast.warning(saveRes.errorMessage || '⚠️ খসড়া ফোনে তৈরি হয়েছে, তবে ক্লাউডে সেভ করতে Google Sign In লাগবে।');
+        } else {
+          toast.success(
+            `✅ "${newPost.title}" খসড়া তৈরি হয়েছে (${COUNTRY_EDITIONS[selectedTrendCountry].flag} /${selectedTrendCountry}/)!`
+          );
+        }
         onNavigateToEditor(newPost);
       }
     } catch (err: any) {
@@ -233,7 +239,7 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
           `Write or paste your full verified report here...`,
         ].join('\n\n');
         const blocks = parseTextToEditorBlocks(starterBody);
-        const draftPost = db.savePost({
+        const draftRes = await db.savePostAsync({
           title: analysis?.suggestedTitle || trend.title,
           subtitle: trend.newsItems?.[0]?.title || '',
           category: analysis?.category || 'Business',
@@ -255,7 +261,7 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
         });
         setPosts([...db.getPosts()]);
         toast.info('AI Key না থাকায় টপিকটি সরাসরি Editor-এ ওপেন করা হয়েছে—এখন লিখে Publish করতে পারবেন।');
-        onNavigateToEditor(draftPost);
+        onNavigateToEditor(draftRes.item);
       } else if (msg.includes('GEMINI_API_KEY')) {
         toast.error(
           "AI দিয়ে লিখতে Vercel-এ GEMINI_API_KEY যোগ করুন, অথবা বাম পাশের 'Editor' বাটনে চাপ দিয়ে সরাসরি পোস্ট লিখুন।"
@@ -268,23 +274,35 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
     }
   };
 
-  const handleConfirmQuickPublish = () => {
-    if (!quickPublishDraft) return;
-    db.savePost({
-      ...quickPublishDraft,
-      title: quickDraftTitle.trim() || quickPublishDraft.title,
-      featuredImage: quickDraftImage.trim() || quickPublishDraft.featuredImage,
-      category: quickDraftCategory || quickPublishDraft.category,
-      categories: [quickDraftCategory || quickPublishDraft.category],
-      isBreaking: quickDraftBreaking,
-      isTrending: true,
-      aiApprovalStatus: 'approved',
-      status: 'published',
-      editorialNotes: `Quick-verified & published from Google Trends AI (${new Date().toLocaleString()})`,
-    });
-    setPosts([...db.getPosts()]);
-    toast.success(`🚀 পোস্ট লাইভ হয়ে গেছে! (${COUNTRY_EDITIONS[quickPublishDraft.targetCountry || selectedTrendCountry].flag})`);
-    setQuickPublishDraft(null);
+  const handleConfirmQuickPublish = async () => {
+    if (!quickPublishDraft || isPublishingQuick) return;
+    setIsPublishingQuick(true);
+    try {
+      const res = await db.savePostAsync({
+        ...quickPublishDraft,
+        title: quickDraftTitle.trim() || quickPublishDraft.title,
+        featuredImage: quickDraftImage.trim() || quickPublishDraft.featuredImage,
+        category: quickDraftCategory || quickPublishDraft.category,
+        categories: [quickDraftCategory || quickPublishDraft.category],
+        isBreaking: quickDraftBreaking,
+        isTrending: true,
+        aiApprovalStatus: 'approved',
+        status: 'published',
+        editorialNotes: `Quick-verified & published from Google Trends AI (${new Date().toLocaleString()})`,
+      });
+      setPosts([...db.getPosts()]);
+      if (res.synced) {
+        toast.success(`🚀 পোস্ট ক্লাউডে সেভ হয়ে লাইভ হয়েছে! (${COUNTRY_EDITIONS[quickPublishDraft.targetCountry || selectedTrendCountry].flag})`);
+        setQuickPublishDraft(null);
+      } else {
+        toast.error(
+          res.errorMessage ||
+            'লাইভ সার্ভারে সেভ হয়নি—Google দিয়ে Sign In করে আবার Publish Live Now চাপুন।'
+        );
+      }
+    } finally {
+      setIsPublishingQuick(false);
+    }
   };
 
   const handleCopy = (text: string) => {
@@ -329,10 +347,10 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
     }
   };
 
-  const handleSendToDrafts = (articleData: any) => {
+  const handleSendToDrafts = async (articleData: any) => {
     const cleanBody = articleData.content || '';
     const blocks = parseTextToEditorBlocks(cleanBody);
-    const newPost = db.savePost({
+    const res = await db.savePostAsync({
       title: articleData.title || prompt,
       subtitle: articleData.subtitle || '',
       category: articleData.category || 'Business',
@@ -347,8 +365,12 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
       editorialNotes: 'Created via AI Newsroom Generator. Editorial verification required.',
     });
     setPosts([...db.getPosts()]);
-    toast.success('Article saved to CMS as "Pending Review"!');
-    onNavigateToEditor(newPost);
+    if (res.synced) {
+      toast.success('Article saved to CMS as "Pending Review"!');
+    } else {
+      toast.warning(res.errorMessage || 'খসড়া স্থানীয়ভাবে রাখা হয়েছে—ক্লাউডে সেভ করতে Google Sign In করুন।');
+    }
+    onNavigateToEditor(res.item);
   };
 
   const handleApproveAiPost = (post: Post) => {
@@ -356,28 +378,36 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
       title: 'Editorial Approval Certification',
       message: `Approve "${post.title}" for publishing? As Editor, you certify this AI story meets journalistic standards.`,
       confirmLabel: 'Certify & Publish',
-      onConfirm: () => {
-        db.savePost({
+      onConfirm: async () => {
+        const res = await db.savePostAsync({
           ...post,
           aiApprovalStatus: 'approved',
           status: 'published',
           editorialNotes: `Approved by Editor on ${new Date().toLocaleString()}`,
         });
         setPosts([...db.getPosts()]);
-        toast.success(`"${post.title}" certified and published to the live portal!`);
+        if (res.synced) {
+          toast.success(`"${post.title}" certified and published to the live portal!`);
+        } else {
+          toast.error(res.errorMessage || 'লাইভ সার্ভারে সেভ হয়নি—Google Sign In যাচাই করুন।');
+        }
       },
     });
   };
 
-  const handleRejectAiPost = (post: Post) => {
-    db.savePost({
+  const handleRejectAiPost = async (post: Post) => {
+    const res = await db.savePostAsync({
       ...post,
       aiApprovalStatus: 'rejected',
       status: 'draft',
       editorialNotes: 'Returned to draft by Editor for manual factual adjustments.',
     });
     setPosts([...db.getPosts()]);
-    toast.info(`"${post.title}" returned to drafts.`);
+    if (res.synced) {
+      toast.info(`"${post.title}" returned to drafts.`);
+    } else {
+      toast.error(res.errorMessage || 'ক্লাউডে আপডেট হয়নি—Google Sign In যাচাই করুন।');
+    }
   };
 
   const formatTrendAge = (pubDate: string): { label: string; isFresh24h: boolean } => {
@@ -1256,11 +1286,12 @@ export const AiNewsAssistantView: React.FC<AiNewsAssistantViewProps> = ({
               </button>
               <button
                 type="button"
+                disabled={isPublishingQuick}
                 onClick={handleConfirmQuickPublish}
-                className="flex-1 min-h-[46px] px-5 py-2 bg-[#00C5FF] hover:bg-cyan-400 text-slate-950 rounded-xl text-sm font-black flex items-center justify-center gap-2 shadow-md cursor-pointer"
+                className="flex-1 min-h-[46px] px-5 py-2 bg-[#00C5FF] hover:bg-cyan-400 disabled:opacity-60 text-slate-950 rounded-xl text-sm font-black flex items-center justify-center gap-2 shadow-md cursor-pointer"
               >
                 <Send className="w-4 h-4" />
-                <span>Publish Live Now</span>
+                <span>{isPublishingQuick ? 'Cloud-এ সেভ হচ্ছে...' : 'Publish Live Now'}</span>
               </button>
             </div>
           </div>

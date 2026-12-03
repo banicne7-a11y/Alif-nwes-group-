@@ -18,6 +18,7 @@ import {
   onAuthStateChanged,
   handleFirestoreError,
   OperationType,
+  waitForAuthReady,
 } from './firebase';
 import {
   Post,
@@ -108,7 +109,10 @@ export function sanitizePost(p: Post): Record<string, any> {
     authorName: trunc(p.author?.name || (p as any).authorName || 'Editorial Desk', 120),
     authorAvatar: trunc(p.author?.avatar || (p as any).authorAvatar || '', 1000),
     status: ['published', 'draft', 'scheduled', 'pending_review', 'trash'].includes(p.status) ? p.status : 'draft',
-    featuredImage: trunc(p.featuredImage || '', 2000),
+    featuredImage:
+      String(p.featuredImage || '').startsWith('data:image/') && String(p.featuredImage || '').length > 2000
+        ? ''
+        : trunc(p.featuredImage || '', 2000),
     imageCaption: trunc((p as any).imageCaption || '', 500),
     seo: p.seo ? cleanUndefined(p.seo) : { title: trunc(p.title, 200), description: '', focusKeyword: '', score: 0 },
     targetCountry: ['usa', 'uk', 'canada', 'australia', 'global'].includes(String(p.targetCountry || ''))
@@ -810,38 +814,113 @@ class FirestoreSyncService {
   // -------------------------------------------------------------
   // Write Helpers (Admin Mutations -> Firestore Cloud)
   // -------------------------------------------------------------
-  public async writeDoc(collectionName: string, id: string, payload: Record<string, any>): Promise<boolean> {
-    if (!isFirebaseAdminUser() && collectionName !== 'comments' && collectionName !== 'subscribers') {
+  public async writeDocDetailed(
+    collectionName: string,
+    id: string,
+    payload: Record<string, any>
+  ): Promise<{
+    ok: boolean;
+    reason?: 'auth_required' | 'permission_denied' | 'network_or_quota' | 'error';
+    message?: string;
+  }> {
+    const needsAdminAuth = collectionName !== 'comments' && collectionName !== 'subscribers';
+    if (needsAdminAuth && !isFirebaseAdminUser()) {
+      await waitForAuthReady(2500);
+    }
+    if (needsAdminAuth && !isFirebaseAdminUser()) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('app:firebase-auth-required', { detail: { collectionName, id } }));
       }
-      return false;
+      return {
+        ok: false,
+        reason: 'auth_required',
+        message: 'Google Admin সেশন সংযুক্ত নেই। লাইভ সার্ভারে স্থায়ীভাবে সেভ করতে Google দিয়ে Sign In করুন।',
+      };
     }
     const cleanId = safeId(id);
     const path = `${collectionName}/${cleanId}`;
     try {
       await setDoc(doc(firestoreDb, collectionName, cleanId), payload);
-      return true;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
-      return false;
+      return { ok: true };
+    } catch (error: any) {
+      const rawCode = String(error?.code || '').toLowerCase();
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      try {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      } catch {
+        // Error JSON already logged to console via handleFirestoreError
+      }
+      if (rawCode.includes('permission-denied') || /permission/i.test(rawMsg)) {
+        return {
+          ok: false,
+          reason: 'permission_denied',
+          message:
+            'ফায়ারবেস পারমিশন পাওয়া যায়নি—অনুমোদিত অ্যাডমিন জিমেইল দিয়ে পুনরায় Google Sign In করুন অথবা লেখার সাইজ/ফিল্ড যাচাই করুন।',
+        };
+      }
+      if (rawCode.includes('resource-exhausted') || /quota|unavailable|offline|network/i.test(rawMsg)) {
+        return {
+          ok: false,
+          reason: 'network_or_quota',
+          message: 'ইন্টারনেট বা সার্ভার সংযোগে সমস্যা হয়েছে। অনুগ্রহ করে একটু পর আবার সেভ করুন।',
+        };
+      }
+      return {
+        ok: false,
+        reason: 'error',
+        message: `ক্লাউডে সেভ ব্যর্থ হয়েছে: ${rawMsg}`,
+      };
     }
   }
 
-  public async deleteRemoteDoc(collectionName: string, id: string): Promise<void> {
+  public async writeDoc(collectionName: string, id: string, payload: Record<string, any>): Promise<boolean> {
+    const res = await this.writeDocDetailed(collectionName, id, payload);
+    return res.ok;
+  }
+
+  public async deleteRemoteDocDetailed(
+    collectionName: string,
+    id: string
+  ): Promise<{
+    ok: boolean;
+    reason?: 'auth_required' | 'permission_denied' | 'network_or_quota' | 'error';
+    message?: string;
+  }> {
+    if (!isFirebaseAdminUser()) {
+      await waitForAuthReady(2500);
+    }
     if (!isFirebaseAdminUser()) {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('app:firebase-auth-required', { detail: { collectionName, id } }));
       }
-      return;
+      return {
+        ok: false,
+        reason: 'auth_required',
+        message: 'Google Admin সেশন সংযুক্ত নেই। ডিলিট করতে Google দিয়ে Sign In করুন।',
+      };
     }
     const cleanId = safeId(id);
     const path = `${collectionName}/${cleanId}`;
     try {
       await deleteDoc(doc(firestoreDb, collectionName, cleanId));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, path);
+      return { ok: true };
+    } catch (error: any) {
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      try {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      } catch {
+        // Logged via handleFirestoreError
+      }
+      return {
+        ok: false,
+        reason: 'error',
+        message: `সার্ভার থেকে ডিলিট করা যায়নি: ${rawMsg}`,
+      };
     }
+  }
+
+  public async deleteRemoteDoc(collectionName: string, id: string): Promise<void> {
+    await this.deleteRemoteDocDetailed(collectionName, id);
   }
 
   public async incrementPostViewsRemote(postId: string): Promise<void> {

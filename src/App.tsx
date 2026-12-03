@@ -93,6 +93,8 @@ export default function App() {
 
   const [postsFilterParam, setPostsFilterParam] = useState<any>('all');
   const [, setDbRevision] = useState(0);
+  const [pendingSyncCount, setPendingSyncCount] = useState(() => db.getPendingSyncCount());
+  const [isSyncingPending, setIsSyncingPending] = useState(false);
 
   // Synchronize browser address bar, real-time Firestore state, and SEO meta tags
   React.useEffect(() => {
@@ -315,6 +317,7 @@ export default function App() {
 
     const unsubscribeDb = db.subscribe(() => {
       setDbRevision((r) => r + 1);
+      setPendingSyncCount(db.getPendingSyncCount());
       applyGoogleVerificationTag();
       applyAdSenseVerificationTags();
       const prunedCount = db.runOneTimeAdminEmptyCategoryPrune();
@@ -347,11 +350,18 @@ export default function App() {
     };
     window.addEventListener('app:firebase-auth-required', handleFirebaseAuthRequired);
 
-    const unsubAuth = onAuthStateChanged(auth, () => {
+    const unsubAuth = onAuthStateChanged(auth, async () => {
       setFirebaseAuthChecked(true);
       const isConnected = isFirebaseAdminUser();
       setIsFirebaseConnected(isConnected);
       if (isConnected) {
+        if (db.getPendingSyncCount() > 0) {
+          const flushRes = await db.syncPendingItemsToCloud();
+          setPendingSyncCount(db.getPendingSyncCount());
+          if (flushRes.synced > 0) {
+            toast.success(`✅ অপেক্ষমাণ ${flushRes.synced}টি আইটেম সফলভাবে ক্লাউডে সেভ হয়েছে!`);
+          }
+        }
         const prunedCount = db.runOneTimeAdminEmptyCategoryPrune();
         if (prunedCount > 0) {
           toast.info(`${prunedCount}টি খালি ক্যাটাগরি সরানো হয়েছে—এখন শুধু পোস্ট থাকা ক্যাটাগরিগুলোই রয়েছে।`);
@@ -488,19 +498,53 @@ export default function App() {
           onToggleDarkMode={() => setDarkMode(!darkMode)}
         />
 
-        {/* Cloud Sync Warning if localStorage session exists without active Firebase Google Auth */}
-        {firebaseAuthChecked && !isFirebaseConnected && (
+        {/* Cloud Sync Warning if localStorage session exists without active Firebase Google Auth or pending unsynced items */}
+        {firebaseAuthChecked && (!isFirebaseConnected || pendingSyncCount > 0) && (
           <div className="bg-amber-50 border-b border-amber-200 px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
             <p className="font-semibold">
-              ⚠️ আপনার Google ক্লাউড সেশন বিচ্ছিন্ন আছে — এখন পোস্ট বা বিজ্ঞাপন সেভ করলে সেটা শুধু ফোনে থাকবে, লাইভ ওয়েবসাইটে (<span className="font-mono">official1.online</span>) যাবে না।
+              {!isFirebaseConnected ? (
+                <>
+                  ⚠️ আপনার Google ক্লাউড সেশন বিচ্ছিন্ন আছে
+                  {pendingSyncCount > 0 ? ` (${pendingSyncCount}টি আইটেম এখনো ক্লাউডে যায়নি)` : ''} — লাইভ ওয়েবসাইটে (<span className="font-mono">official1.online</span>) সেভ করতে আগে Google দিয়ে Sign In করুন।
+                </>
+              ) : (
+                <>
+                  ⚠️ {pendingSyncCount}টি আইটেম এখনো ক্লাউডে সেভ হওয়ার অপেক্ষায় আছে — লাইভ ওয়েবসাইটে পাঠাতে Sync চাপুন।
+                </>
+              )}
             </p>
-            <button
-              type="button"
-              onClick={() => setIsLoginModalOpen(true)}
-              className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-2xs shrink-0 cursor-pointer"
-            >
-              Sign in with Google
-            </button>
+            {!isFirebaseConnected ? (
+              <button
+                type="button"
+                onClick={() => setIsLoginModalOpen(true)}
+                className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-2xs shrink-0 cursor-pointer"
+              >
+                Sign in with Google
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isSyncingPending}
+                onClick={async () => {
+                  setIsSyncingPending(true);
+                  try {
+                    const res = await db.syncPendingItemsToCloud();
+                    setPendingSyncCount(db.getPendingSyncCount());
+                    if (res.synced > 0) {
+                      toast.success(`✅ ${res.synced}টি আইটেম সফলভাবে ক্লাউডে সেভ হয়েছে!`);
+                    }
+                    if (res.failed > 0) {
+                      toast.error(`${res.failed}টি আইটেম সেভ হতে পারেনি—দয়া করে আবার চেষ্টা করুন।`);
+                    }
+                  } finally {
+                    setIsSyncingPending(false);
+                  }
+                }}
+                className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold rounded-lg shadow-2xs shrink-0 cursor-pointer"
+              >
+                {isSyncingPending ? 'Syncing...' : `Sync to Cloud (${pendingSyncCount})`}
+              </button>
+            )}
           </div>
         )}
 
