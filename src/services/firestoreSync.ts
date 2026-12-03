@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import {
   firestoreDb,
+  firebaseConfig,
   auth,
   onAuthStateChanged,
   handleFirestoreError,
@@ -69,6 +70,56 @@ function safeId(id: string): string {
 
 function trunc(val: any, max: number): string {
   return String(val ?? '').slice(0, max);
+}
+
+function toFirestoreValue(val: any): Record<string, any> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { integerValue: '0' };
+    if (Number.isInteger(val) && Math.abs(val) <= Number.MAX_SAFE_INTEGER) {
+      return { integerValue: String(val) };
+    }
+    return { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => toFirestoreValue(item)) } };
+  }
+  if (typeof val === 'object') {
+    return { mapValue: { fields: toFirestoreFields(val) } };
+  }
+  return { stringValue: String(val) };
+}
+
+function toFirestoreFields(obj: Record<string, any>): Record<string, any> {
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v !== undefined) {
+      fields[k] = toFirestoreValue(v);
+    }
+  }
+  return fields;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err: any = new Error(timeoutMessage);
+      err.code = 'deadline-exceeded';
+      reject(err);
+    }, ms);
+    promise.then(
+      (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 // -------------------------------------------------------------
@@ -432,21 +483,24 @@ class FirestoreSyncService {
   private callbacks: SyncCallbacks | null = null;
   private isRemoteConfigInitialized = false;
   private isSeeding = false;
+  private lastAttachedAdminState: boolean | null = null;
 
   public start(callbacks: SyncCallbacks) {
     if (typeof window === 'undefined') return;
     this.callbacks = callbacks;
-    this.attachPublicListeners(false);
 
-    // Watch Firebase Auth state to switch between public & full admin listeners
-    onAuthStateChanged(auth, async (user) => {
+    const applyListenersForUser = async (user: any) => {
       const adminActive =
         !!user &&
         !!user.email &&
         !!user.emailVerified &&
         ADMIN_EMAILS.includes(user.email.toLowerCase());
 
-      // Re-attach collection listeners with appropriate query privilege
+      if (this.lastAttachedAdminState === adminActive) {
+        return;
+      }
+      this.lastAttachedAdminState = adminActive;
+
       this.detachAll();
       this.attachPublicListeners(adminActive);
 
@@ -455,6 +509,15 @@ class FirestoreSyncService {
         await this.seedFirestoreIfEmpty();
         this.attachAdminListeners();
       }
+    };
+
+    waitForAuthReady(1200)
+      .then((user) => applyListenersForUser(user))
+      .catch(() => applyListenersForUser(auth.currentUser));
+
+    // Watch Firebase Auth state to switch between public & full admin listeners
+    onAuthStateChanged(auth, async (user) => {
+      await applyListenersForUser(user);
     });
   }
 
@@ -814,13 +877,165 @@ class FirestoreSyncService {
   // -------------------------------------------------------------
   // Write Helpers (Admin Mutations -> Firestore Cloud)
   // -------------------------------------------------------------
+  private async writeDocViaRest(
+    collectionName: string,
+    cleanId: string,
+    payload: Record<string, any>
+  ): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents/${encodeURIComponent(
+      collectionName
+    )}/${encodeURIComponent(cleanId)}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (auth.currentUser) {
+      try {
+        const idToken = await auth.currentUser.getIdToken(true);
+        if (idToken) {
+          headers.Authorization = `Bearer ${idToken}`;
+        }
+      } catch {
+        const fallbackToken = await auth.currentUser.getIdToken().catch(() => '');
+        if (fallbackToken) headers.Authorization = `Bearer ${fallbackToken}`;
+      }
+    }
+
+    try {
+      const res = await withTimeout(
+        fetch(endpoint, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ fields: toFirestoreFields(payload) }),
+        }),
+        15000,
+        'Firestore REST request timed out (offline)'
+      );
+      if (res.ok) {
+        return { ok: true };
+      }
+      const errJson: any = await res.json().catch(() => ({}));
+      const statusStr = String(errJson?.error?.status || `HTTP_${res.status}`).toLowerCase();
+      const errMsg = String(errJson?.error?.message || res.statusText || 'REST write failed');
+      return { ok: false, code: statusStr, message: errMsg };
+    } catch (err: any) {
+      return {
+        ok: false,
+        code: String(err?.code || 'network-error').toLowerCase(),
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private async deleteDocViaRest(
+    collectionName: string,
+    cleanId: string
+  ): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents/${encodeURIComponent(
+      collectionName
+    )}/${encodeURIComponent(cleanId)}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+
+    const headers: Record<string, string> = {};
+    if (auth.currentUser) {
+      try {
+        const idToken = await auth.currentUser.getIdToken(true);
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      } catch {
+        const fallbackToken = await auth.currentUser.getIdToken().catch(() => '');
+        if (fallbackToken) headers.Authorization = `Bearer ${fallbackToken}`;
+      }
+    }
+
+    try {
+      const res = await withTimeout(
+        fetch(endpoint, { method: 'DELETE', headers }),
+        15000,
+        'Firestore REST delete timed out (offline)'
+      );
+      if (res.ok || res.status === 404) {
+        return { ok: true };
+      }
+      const errJson: any = await res.json().catch(() => ({}));
+      const statusStr = String(errJson?.error?.status || `HTTP_${res.status}`).toLowerCase();
+      const errMsg = String(errJson?.error?.message || res.statusText || 'REST delete failed');
+      return { ok: false, code: statusStr, message: errMsg };
+    } catch (err: any) {
+      return {
+        ok: false,
+        code: String(err?.code || 'network-error').toLowerCase(),
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private classifyWriteFailure(
+    rawCode: string,
+    rawMsg: string
+  ): {
+    reason: 'permission_denied' | 'quota_exceeded' | 'network_or_quota' | 'error';
+    message: string;
+  } {
+    const code = rawCode.toLowerCase();
+    const msg = rawMsg.toLowerCase();
+    if (
+      code.includes('permission-denied') ||
+      code.includes('permission_denied') ||
+      code.includes('unauthenticated') ||
+      code.includes('http_401') ||
+      code.includes('http_403') ||
+      /permission|missing or insufficient/i.test(rawMsg)
+    ) {
+      return {
+        reason: 'permission_denied',
+        message:
+          'ফায়ারবেস পারমিশন পাওয়া যায়নি—অনুমোদিত অ্যাডমিন জিমেইল দিয়ে পুনরায় Google Sign In করুন অথবা লেখার সাইজ/ফিল্ড যাচাই করুন।',
+      };
+    }
+    if (
+      code.includes('resource-exhausted') ||
+      code.includes('resource_exhausted') ||
+      code.includes('http_429') ||
+      /quota/i.test(msg)
+    ) {
+      return {
+        reason: 'quota_exceeded',
+        message:
+          'Firebase-এর দৈনিক ফ্রি লিমিট (Quota) সাময়িকভাবে শেষ হয়েছে। আগামীকাল কোটা রিসেট হবে অথবা Blaze প্ল্যান প্রয়োজন।',
+      };
+    }
+    if (
+      code.includes('unavailable') ||
+      code.includes('deadline-exceeded') ||
+      code.includes('aborted') ||
+      code.includes('network') ||
+      /unavailable|offline|network|failed to fetch|timed out|backend didn't respond/i.test(msg)
+    ) {
+      return {
+        reason: 'network_or_quota',
+        message: `ইন্টারনেট বা ফায়ারবেস সংযোগে সমস্যা হয়েছে (${rawCode || 'offline'})। অনুগ্রহ করে একটু পর আবার সেভ করুন।`,
+      };
+    }
+    return {
+      reason: 'error',
+      message: `ক্লাউডে সেভ ব্যর্থ হয়েছে (${rawCode || 'error'}): ${rawMsg}`,
+    };
+  }
+
   public async writeDocDetailed(
     collectionName: string,
     id: string,
     payload: Record<string, any>
   ): Promise<{
     ok: boolean;
-    reason?: 'auth_required' | 'permission_denied' | 'network_or_quota' | 'error';
+    reason?: 'auth_required' | 'permission_denied' | 'quota_exceeded' | 'network_or_quota' | 'error';
     message?: string;
   }> {
     const needsAdminAuth = collectionName !== 'comments' && collectionName !== 'subscribers';
@@ -840,36 +1055,43 @@ class FirestoreSyncService {
     const cleanId = safeId(id);
     const path = `${collectionName}/${cleanId}`;
     try {
-      await setDoc(doc(firestoreDb, collectionName, cleanId), payload);
+      await withTimeout(
+        setDoc(doc(firestoreDb, collectionName, cleanId), payload),
+        12000,
+        'Firestore WebChannel write timed out (unavailable)'
+      );
       return { ok: true };
     } catch (error: any) {
       const rawCode = String(error?.code || '').toLowerCase();
       const rawMsg = error instanceof Error ? error.message : String(error);
+
+      // Automatic HTTPS REST fallback when WebChannel / IndexedDB persistence stalls or reports unavailable/permission-stale
+      const shouldTryRestFallback =
+        !rawCode.includes('resource-exhausted') &&
+        !/quota/i.test(rawMsg) &&
+        !rawCode.includes('invalid-argument');
+
+      if (shouldTryRestFallback) {
+        const restRes = await this.writeDocViaRest(collectionName, cleanId, payload);
+        if (restRes.ok) {
+          return { ok: true };
+        }
+        try {
+          handleFirestoreError(new Error(`${restRes.code}: ${restRes.message}`), OperationType.WRITE, path);
+        } catch {
+          // Error JSON already logged to console via handleFirestoreError
+        }
+        const classified = this.classifyWriteFailure(restRes.code, restRes.message);
+        return { ok: false, ...classified };
+      }
+
       try {
         handleFirestoreError(error, OperationType.WRITE, path);
       } catch {
         // Error JSON already logged to console via handleFirestoreError
       }
-      if (rawCode.includes('permission-denied') || /permission/i.test(rawMsg)) {
-        return {
-          ok: false,
-          reason: 'permission_denied',
-          message:
-            'ফায়ারবেস পারমিশন পাওয়া যায়নি—অনুমোদিত অ্যাডমিন জিমেইল দিয়ে পুনরায় Google Sign In করুন অথবা লেখার সাইজ/ফিল্ড যাচাই করুন।',
-        };
-      }
-      if (rawCode.includes('resource-exhausted') || /quota|unavailable|offline|network/i.test(rawMsg)) {
-        return {
-          ok: false,
-          reason: 'network_or_quota',
-          message: 'ইন্টারনেট বা সার্ভার সংযোগে সমস্যা হয়েছে। অনুগ্রহ করে একটু পর আবার সেভ করুন।',
-        };
-      }
-      return {
-        ok: false,
-        reason: 'error',
-        message: `ক্লাউডে সেভ ব্যর্থ হয়েছে: ${rawMsg}`,
-      };
+      const classified = this.classifyWriteFailure(rawCode, rawMsg);
+      return { ok: false, ...classified };
     }
   }
 
@@ -883,7 +1105,7 @@ class FirestoreSyncService {
     id: string
   ): Promise<{
     ok: boolean;
-    reason?: 'auth_required' | 'permission_denied' | 'network_or_quota' | 'error';
+    reason?: 'auth_required' | 'permission_denied' | 'quota_exceeded' | 'network_or_quota' | 'error';
     message?: string;
   }> {
     if (!isFirebaseAdminUser()) {
@@ -902,10 +1124,30 @@ class FirestoreSyncService {
     const cleanId = safeId(id);
     const path = `${collectionName}/${cleanId}`;
     try {
-      await deleteDoc(doc(firestoreDb, collectionName, cleanId));
+      await withTimeout(
+        deleteDoc(doc(firestoreDb, collectionName, cleanId)),
+        12000,
+        'Firestore WebChannel delete timed out (unavailable)'
+      );
       return { ok: true };
     } catch (error: any) {
+      const rawCode = String(error?.code || '').toLowerCase();
       const rawMsg = error instanceof Error ? error.message : String(error);
+
+      if (!rawCode.includes('resource-exhausted') && !/quota/i.test(rawMsg)) {
+        const restRes = await this.deleteDocViaRest(collectionName, cleanId);
+        if (restRes.ok) {
+          return { ok: true };
+        }
+        try {
+          handleFirestoreError(new Error(`${restRes.code}: ${restRes.message}`), OperationType.DELETE, path);
+        } catch {
+          // Logged via handleFirestoreError
+        }
+        const classified = this.classifyWriteFailure(restRes.code, restRes.message);
+        return { ok: false, reason: classified.reason, message: classified.message };
+      }
+
       try {
         handleFirestoreError(error, OperationType.DELETE, path);
       } catch {

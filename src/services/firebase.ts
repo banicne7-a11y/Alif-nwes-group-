@@ -58,7 +58,7 @@ export function waitForAuthReady(timeoutMs = 2500): Promise<FirebaseUser | null>
   return authReadyPromise;
 }
 
-// Initialize Firestore targeting the provisioned database ID with multi-tab IndexedDB persistence
+// Initialize Firestore targeting the provisioned database ID with multi-tab IndexedDB persistence + auto long-polling fallback
 function createFirestoreInstance(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId || undefined;
   if (typeof window !== 'undefined') {
@@ -66,6 +66,7 @@ function createFirestoreInstance(): Firestore {
       return initializeFirestore(
         firebaseApp,
         {
+          experimentalAutoDetectLongPolling: true,
           localCache: persistentLocalCache({
             tabManager: persistentMultipleTabManager(),
           }),
@@ -73,7 +74,17 @@ function createFirestoreInstance(): Firestore {
         dbId
       );
     } catch {
-      return dbId ? getFirestore(firebaseApp, dbId) : getFirestore(firebaseApp);
+      try {
+        return initializeFirestore(
+          firebaseApp,
+          {
+            experimentalAutoDetectLongPolling: true,
+          },
+          dbId
+        );
+      } catch {
+        return dbId ? getFirestore(firebaseApp, dbId) : getFirestore(firebaseApp);
+      }
     }
   }
   return dbId ? getFirestore(firebaseApp, dbId) : getFirestore(firebaseApp);

@@ -2028,26 +2028,29 @@ class DatabaseService {
   public async savePostAsync(postData: Partial<Post> & { title: string }): Promise<CloudMutationResult<Post>> {
     const { post } = this.prepareAndStorePostLocally(postData);
 
-    // If featuredImage is an offline base64 data URI and Firebase admin is now connected, promote it to /api/media
-    if (post.featuredImage && post.featuredImage.startsWith('data:image/') && isFirebaseAdminUser()) {
-      try {
-        const uploaded = await this.addMediaItemAsync({
-          name: `${post.slug || post.id}.jpg`,
-          url: post.featuredImage,
-          type: 'image',
-          size: `${Math.max(1, Math.round((post.featuredImage.length * 3) / 4 / 1024))} KB (JPG)`,
-          dimensions: '',
-          format: 'image/jpeg',
-          altText: post.title,
-        });
-        if (uploaded.synced) {
-          post.featuredImage = `/api/media?id=${encodeURIComponent(uploaded.item.id)}`;
-          const idx = this.state.posts.findIndex((p) => p.id === post.id);
-          if (idx !== -1) this.state.posts[idx] = { ...post };
-          this.save();
-        }
-      } catch {
-        // Keep existing URL handling
+    // If featuredImage is an offline base64 data URI, promote it to /api/media first
+    if (post.featuredImage && post.featuredImage.startsWith('data:image/')) {
+      const uploaded = await this.addMediaItemAsync({
+        name: `${post.slug || post.id}.jpg`,
+        url: post.featuredImage,
+        type: 'image',
+        size: `${Math.max(1, Math.round((post.featuredImage.length * 3) / 4 / 1024))} KB (JPG)`,
+        dimensions: '',
+        format: 'image/jpeg',
+        altText: post.title,
+      });
+      if (uploaded.synced) {
+        post.featuredImage = `/api/media?id=${encodeURIComponent(uploaded.item.id)}`;
+        const idx = this.state.posts.findIndex((p) => p.id === post.id);
+        if (idx !== -1) this.state.posts[idx] = { ...post };
+        this.save();
+      } else {
+        return {
+          item: post,
+          synced: false,
+          reason: uploaded.reason,
+          errorMessage: uploaded.errorMessage || 'কভার ছবি ক্লাউডে আপলোড হয়নি—অনুগ্রহ করে আবার চেষ্টা করুন।',
+        };
       }
     }
 
@@ -2357,7 +2360,7 @@ class DatabaseService {
 
   public async addMediaItemAsync(
     item: Omit<MediaItem, 'id' | 'uploadedAt'>
-  ): Promise<{ item: MediaItem; synced: boolean }> {
+  ): Promise<{ item: MediaItem; synced: boolean; reason?: string; errorMessage?: string }> {
     const newItem: MediaItem = {
       ...item,
       id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2366,8 +2369,13 @@ class DatabaseService {
     this.state.media = [newItem, ...this.state.media];
     this.logAction('Media Uploaded', `Uploaded asset "${newItem.name}" (${newItem.size})`);
     this.save();
-    const synced = await firestoreSync.writeDoc('media', newItem.id, sanitizeMedia(newItem));
-    return { item: newItem, synced };
+    const res = await firestoreSync.writeDocDetailed('media', newItem.id, sanitizeMedia(newItem));
+    return {
+      item: newItem,
+      synced: res.ok,
+      reason: res.reason,
+      errorMessage: res.message,
+    };
   }
 
   public updateMediaItem(id: string, updates: Partial<MediaItem>): void {
@@ -3226,31 +3234,38 @@ class DatabaseService {
   ): Promise<CloudMutationResult<AffiliateProduct>> {
     const item = this.prepareAndStoreAffiliateLocally(productData);
 
-    // Promote offline data:image/ URL to /api/media?id=... when connected
-    if (item.imageUrl && item.imageUrl.startsWith('data:image/') && isFirebaseAdminUser()) {
-      try {
-        const uploaded = await this.addMediaItemAsync({
-          name: `${item.id}.jpg`,
-          url: item.imageUrl,
-          type: 'image',
-          size: `${Math.max(1, Math.round((item.imageUrl.length * 3) / 4 / 1024))} KB (JPG)`,
-          dimensions: '',
-          format: 'image/jpeg',
-          altText: item.title,
-        });
-        if (uploaded.synced) {
-          item.imageUrl = `/api/media?id=${encodeURIComponent(uploaded.item.id)}`;
-          const list = this.getAffiliateProducts();
-          const idx = list.findIndex((p) => p.id === item.id);
-          if (idx !== -1) {
-            const next = [...list];
-            next[idx] = { ...item };
-            this.state.affiliateProducts = next;
-            this.save();
-          }
+    // Promote offline data:image/ URL to /api/media?id=... so product document stays lightweight (<2 KB)
+    if (item.imageUrl && item.imageUrl.startsWith('data:image/')) {
+      const uploaded = await this.addMediaItemAsync({
+        name: `${item.id}.jpg`,
+        url: item.imageUrl,
+        type: 'image',
+        size: `${Math.max(1, Math.round((item.imageUrl.length * 3) / 4 / 1024))} KB (JPG)`,
+        dimensions: '',
+        format: 'image/jpeg',
+        altText: item.title,
+      });
+      if (uploaded.synced) {
+        item.imageUrl = `/api/media?id=${encodeURIComponent(uploaded.item.id)}`;
+        const list = this.getAffiliateProducts();
+        const idx = list.findIndex((p) => p.id === item.id);
+        if (idx !== -1) {
+          const next = [...list];
+          next[idx] = { ...item };
+          this.state.affiliateProducts = next;
+          this.save();
         }
-      } catch {
-        // Fallback keeps valid <=450k data URI
+      } else if (
+        uploaded.reason === 'auth_required' ||
+        uploaded.reason === 'permission_denied' ||
+        uploaded.reason === 'quota_exceeded'
+      ) {
+        return {
+          item,
+          synced: false,
+          reason: uploaded.reason,
+          errorMessage: uploaded.errorMessage,
+        };
       }
     }
 
