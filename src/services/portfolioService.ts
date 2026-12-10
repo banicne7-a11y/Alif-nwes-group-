@@ -480,12 +480,20 @@ async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string,
   }
 }
 
+type RestCollectionResult =
+  | { ok: true; docs: Array<{ id: string; fields: Record<string, any> }> }
+  | { ok: false; quotaExceeded: boolean; error?: string };
+
+type RestDocResult =
+  | { ok: true; fields: Record<string, any> | null }
+  | { ok: false; quotaExceeded: boolean; error?: string };
+
 async function fetchCollectionViaAdminRest(
   collectionName: string,
   pageSize = 50
-): Promise<Array<{ id: string; fields: Record<string, any> }> | null> {
+): Promise<RestCollectionResult> {
   let headers = await getAdminAuthHeaders(false);
-  if (!headers) return null;
+  if (!headers) return { ok: false, quotaExceeded: false };
   const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     firebaseConfig.projectId
   )}/databases/${encodeURIComponent(
@@ -502,28 +510,36 @@ async function fetchCollectionViaAdminRest(
         res = await fetch(endpoint, { headers, cache: 'no-store' });
       }
     }
-    if (!res.ok) return null;
+    if (!res.ok) {
+      const errJson: any = await res.json().catch(() => ({}));
+      const msg = String(errJson?.error?.message || res.statusText || '');
+      const quota = res.status === 429 || /quota|resource_exhausted/i.test(msg);
+      return { ok: false, quotaExceeded: quota, error: msg };
+    }
     const json: any = await res.json();
     const docs = Array.isArray(json?.documents) ? json.documents : [];
-    return docs.map((d: any) => {
-      const parts = String(d.name || '').split('/');
-      const docId = parts[parts.length - 1] || '';
-      return {
-        id: docId,
-        fields: parseFirestoreFields(d.fields),
-      };
-    });
+    return {
+      ok: true,
+      docs: docs.map((d: any) => {
+        const parts = String(d.name || '').split('/');
+        const docId = parts[parts.length - 1] || '';
+        return {
+          id: docId,
+          fields: parseFirestoreFields(d.fields),
+        };
+      }),
+    };
   } catch {
-    return null;
+    return { ok: false, quotaExceeded: false };
   }
 }
 
 async function fetchDocViaAdminRest(
   collectionName: string,
   docId: string
-): Promise<Record<string, any> | null> {
+): Promise<RestDocResult> {
   let headers = await getAdminAuthHeaders(false);
-  if (!headers) return null;
+  if (!headers) return { ok: false, quotaExceeded: false };
   const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     firebaseConfig.projectId
   )}/databases/${encodeURIComponent(
@@ -540,13 +556,24 @@ async function fetchDocViaAdminRest(
         res = await fetch(endpoint, { headers, cache: 'no-store' });
       }
     }
-    if (!res.ok) return null;
+    if (res.status === 404) {
+      return { ok: true, fields: null };
+    }
+    if (!res.ok) {
+      const errJson: any = await res.json().catch(() => ({}));
+      const msg = String(errJson?.error?.message || res.statusText || '');
+      const quota = res.status === 429 || /quota|resource_exhausted/i.test(msg);
+      return { ok: false, quotaExceeded: quota, error: msg };
+    }
     const json: any = await res.json();
-    return json?.fields ? parseFirestoreFields(json.fields) : null;
+    return { ok: true, fields: json?.fields ? parseFirestoreFields(json.fields) : null };
   } catch {
-    return null;
+    return { ok: false, quotaExceeded: false };
   }
 }
+
+const QUOTA_EXCEEDED_BN_MSG =
+  'Firebase Firestore-এর আজকের ফ্রি ডেইলি রিড লিমিট (50,000 read units/day) শেষ হয়ে গেছে। প্রতিদিন দুপুর ২টার পর (Midnight Pacific) লিমিট রিসেট হয়—অথবা Firebase Console থেকে প্ল্যান আপগ্রেড করতে হবে।';
 
 export async function fetchAdminPortfolioState(): Promise<{
   config: PortfolioConfig | null;
@@ -574,12 +601,20 @@ export async function fetchAdminPortfolioState(): Promise<{
 
   // Prefer live server state via authenticated REST first so IndexedDB localCache never returns stale old slugs
   const restConfigs = await fetchCollectionViaAdminRest('portfolio_config', 20);
-  if (restConfigs !== null) {
-    if (restConfigs.length > 0) {
-      const mapped = restConfigs.map((d) => mapRawConfig(d.fields, d.id));
+  if (restConfigs.ok) {
+    if (restConfigs.docs.length > 0) {
+      const mapped = restConfigs.docs.map((d) => mapRawConfig(d.fields, d.id));
       mapped.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
       config = mapped[0];
     }
+  } else if (restConfigs.quotaExceeded) {
+    return {
+      config: null,
+      accessPin: '',
+      projects: [],
+      authMissing: false,
+      error: QUOTA_EXCEEDED_BN_MSG,
+    };
   } else {
     try {
       const cfgSnap = await getDocs(query(collection(firestoreDb, 'portfolio_config'), limit(20)));
@@ -590,13 +625,26 @@ export async function fetchAdminPortfolioState(): Promise<{
       }
     } catch (err: any) {
       console.warn('Portfolio config read skipped:', err);
-      loadError = err?.message || 'ক্লাউড থেকে পোর্টফোলিও সেটিংস পড়া যায়নি।';
+      const msg = err?.message || '';
+      loadError = /quota|resource-exhausted/i.test(msg)
+        ? QUOTA_EXCEEDED_BN_MSG
+        : msg || 'ক্লাউড থেকে পোর্টফোলিও সেটিংস পড়া যায়নি।';
     }
   }
 
   const restSecret = await fetchDocViaAdminRest('portfolio_secrets', 'showcase');
-  if (restSecret) {
-    accessPin = String(restSecret.accessPin || '');
+  if (restSecret.ok) {
+    if (restSecret.fields) {
+      accessPin = String(restSecret.fields.accessPin || '');
+    }
+  } else if (restSecret.quotaExceeded) {
+    return {
+      config,
+      accessPin: '',
+      projects: [],
+      authMissing: false,
+      error: QUOTA_EXCEEDED_BN_MSG,
+    };
   } else {
     try {
       const secSnap = await getDoc(doc(firestoreDb, 'portfolio_secrets', 'showcase'));
@@ -609,8 +657,16 @@ export async function fetchAdminPortfolioState(): Promise<{
   }
 
   const restProjects = await fetchCollectionViaAdminRest('portfolio_projects', 100);
-  if (restProjects !== null) {
-    projects = restProjects.map((d) => mapRawProject(d.fields, d.id));
+  if (restProjects.ok) {
+    projects = restProjects.docs.map((d) => mapRawProject(d.fields, d.id));
+  } else if (restProjects.quotaExceeded) {
+    return {
+      config,
+      accessPin,
+      projects: [],
+      authMissing: false,
+      error: QUOTA_EXCEEDED_BN_MSG,
+    };
   } else {
     try {
       const projSnap = await getDocs(query(collection(firestoreDb, 'portfolio_projects'), limit(100)));
@@ -618,7 +674,10 @@ export async function fetchAdminPortfolioState(): Promise<{
     } catch (err: any) {
       handleFirestoreError(err, OperationType.LIST, 'portfolio_projects');
       if (!loadError) {
-        loadError = err?.message || 'ক্লাউড থেকে ডেমো প্রজেক্ট তালিকা পড়া যায়নি।';
+        const msg = err?.message || '';
+        loadError = /quota|resource-exhausted/i.test(msg)
+          ? QUOTA_EXCEEDED_BN_MSG
+          : msg || 'ক্লাউড থেকে ডেমো প্রজেক্ট তালিকা পড়া যায়নি।';
       }
     }
   }
@@ -670,28 +729,19 @@ export async function savePortfolioConfigAsync(
     });
   }
 
-  // Delete previousSlug AND any older stale docs in portfolio_config so only cleanSlug remains active
+  // Only delete previousSlug / stale docs if the slug actually changed or this is a first save
   const idsToDelete = new Set<string>();
   if (previousSlug && previousSlug !== cleanSlug) {
     idsToDelete.add(previousSlug);
   }
-  const liveConfigs = await fetchCollectionViaAdminRest('portfolio_config', 20);
-  if (liveConfigs) {
-    for (const item of liveConfigs) {
-      if (item.id && item.id !== cleanSlug) {
-        idsToDelete.add(item.id);
-      }
-    }
-  } else {
-    try {
-      const cfgSnap = await getDocs(query(collection(firestoreDb, 'portfolio_config'), limit(20)));
-      for (const d of cfgSnap.docs) {
-        if (d.id && d.id !== cleanSlug) {
-          idsToDelete.add(d.id);
+  if (!previousSlug || previousSlug !== cleanSlug) {
+    const liveConfigs = await fetchCollectionViaAdminRest('portfolio_config', 20);
+    if (liveConfigs.ok) {
+      for (const item of liveConfigs.docs) {
+        if (item.id && item.id !== cleanSlug) {
+          idsToDelete.add(item.id);
         }
       }
-    } catch {
-      // Ignore cleanup list error
     }
   }
 

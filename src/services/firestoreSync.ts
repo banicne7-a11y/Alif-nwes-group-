@@ -8,6 +8,7 @@ import {
   onSnapshot,
   query,
   where,
+  limit,
   writeBatch,
   increment,
   Unsubscribe,
@@ -612,10 +613,10 @@ class FirestoreSyncService {
       }
     );
 
-    // 2. Posts (Query published only for visitors; all for admin)
+    // 2. Posts (Query published only for visitors; bounded to avoid burning 4KiB read units)
     const postsQuery = isAdmin
-      ? collection(firestoreDb, 'posts')
-      : query(collection(firestoreDb, 'posts'), where('status', '==', 'published'));
+      ? query(collection(firestoreDb, 'posts'), limit(120))
+      : query(collection(firestoreDb, 'posts'), where('status', '==', 'published'), limit(60));
     const unsubPosts = onSnapshot(
       postsQuery,
       (snap) => {
@@ -658,7 +659,7 @@ class FirestoreSyncService {
 
     // 3. Categories
     const unsubCats = onSnapshot(
-      collection(firestoreDb, 'categories'),
+      query(collection(firestoreDb, 'categories'), limit(50)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onCategoriesUpdate(
@@ -674,8 +675,8 @@ class FirestoreSyncService {
 
     // 4. Pages
     const pagesQuery = isAdmin
-      ? collection(firestoreDb, 'pages')
-      : query(collection(firestoreDb, 'pages'), where('status', '==', 'published'));
+      ? query(collection(firestoreDb, 'pages'), limit(50))
+      : query(collection(firestoreDb, 'pages'), where('status', '==', 'published'), limit(30));
     const unsubPages = onSnapshot(
       pagesQuery,
       (snap) => {
@@ -693,7 +694,7 @@ class FirestoreSyncService {
 
     // 5. Ads
     const unsubAds = onSnapshot(
-      collection(firestoreDb, 'ads'),
+      query(collection(firestoreDb, 'ads'), limit(40)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onAdsUpdate(
@@ -709,8 +710,8 @@ class FirestoreSyncService {
 
     // 6. Comments
     const commentsQuery = isAdmin
-      ? collection(firestoreDb, 'comments')
-      : query(collection(firestoreDb, 'comments'), where('status', '==', 'approved'));
+      ? query(collection(firestoreDb, 'comments'), limit(100))
+      : query(collection(firestoreDb, 'comments'), where('status', '==', 'approved'), limit(60));
     const unsubComments = onSnapshot(
       commentsQuery,
       (snap) => {
@@ -728,8 +729,8 @@ class FirestoreSyncService {
 
     // 7. Affiliate Products
     const affQuery = isAdmin
-      ? collection(firestoreDb, 'affiliate_products')
-      : query(collection(firestoreDb, 'affiliate_products'), where('status', '==', 'published'));
+      ? query(collection(firestoreDb, 'affiliate_products'), limit(80))
+      : query(collection(firestoreDb, 'affiliate_products'), where('status', '==', 'published'), limit(50));
     const unsubAffiliate = onSnapshot(
       affQuery,
       (snap) => {
@@ -792,7 +793,7 @@ class FirestoreSyncService {
     const cb = this.callbacks;
 
     const unsubTags = onSnapshot(
-      collection(firestoreDb, 'tags'),
+      query(collection(firestoreDb, 'tags'), limit(100)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onTagsUpdate(
@@ -807,7 +808,7 @@ class FirestoreSyncService {
     );
 
     const unsubMedia = onSnapshot(
-      collection(firestoreDb, 'media'),
+      query(collection(firestoreDb, 'media'), limit(25)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onMediaUpdate(
@@ -822,7 +823,7 @@ class FirestoreSyncService {
     );
 
     const unsubUsers = onSnapshot(
-      collection(firestoreDb, 'users'),
+      query(collection(firestoreDb, 'users'), limit(50)),
       (snap) => {
         if (!snap.empty) cb.onUsersUpdate(snap.docs.map((d) => d.data() as User));
       },
@@ -830,7 +831,7 @@ class FirestoreSyncService {
     );
 
     const unsubSubs = onSnapshot(
-      collection(firestoreDb, 'subscribers'),
+      query(collection(firestoreDb, 'subscribers'), limit(100)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onSubscribersUpdate(snap.docs.map((d) => d.data() as NewsletterSubscriber));
@@ -840,7 +841,7 @@ class FirestoreSyncService {
     );
 
     const unsubCampaigns = onSnapshot(
-      collection(firestoreDb, 'campaigns'),
+      query(collection(firestoreDb, 'campaigns'), limit(50)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onCampaignsUpdate(snap.docs.map((d) => d.data() as NewsletterCampaign));
@@ -850,7 +851,7 @@ class FirestoreSyncService {
     );
 
     const unsubLogs = onSnapshot(
-      collection(firestoreDb, 'logs'),
+      query(collection(firestoreDb, 'logs'), limit(50)),
       (snap) => {
         if (!snap.empty) {
           const logs = snap.docs.map((d) => d.data() as ActivityLog);

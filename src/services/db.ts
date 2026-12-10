@@ -1416,7 +1416,11 @@ class DatabaseService {
   constructor() {
     this.pendingSync = this.loadPendingSync();
     this.state = this.loadFromStorage();
-    this.initRealtimeSync();
+    const isStandalonePortfolioRoute =
+      typeof window !== 'undefined' && window.location?.pathname?.startsWith('/p/');
+    if (!isStandalonePortfolioRoute) {
+      this.initRealtimeSync();
+    }
   }
 
   private loadPendingSync(): PendingSyncMap {
