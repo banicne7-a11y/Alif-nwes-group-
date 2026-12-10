@@ -729,6 +729,31 @@ export async function getEntityRedirectIfAny(
   return null;
 }
 
+export async function getCanonicalArticlePathIfMismatched(
+  requestPath: string,
+  slug: string
+): Promise<string | null> {
+  if (!slug) return null;
+  const entity = await fetchEntityBySlug('article', slug);
+  if (!entity) return null;
+  if (entity.redirectUrl?.trim()) return null;
+  const effectiveCountry =
+    entity.targetCountry === 'usa' ||
+    entity.targetCountry === 'uk' ||
+    entity.targetCountry === 'canada' ||
+    entity.targetCountry === 'australia'
+      ? entity.targetCountry
+      : '';
+  const canonicalPath = effectiveCountry
+    ? `/${effectiveCountry}/${encodeURIComponent(entity.slug)}`
+    : `/news/${encodeURIComponent(entity.slug)}`;
+  const cleanIncoming = (requestPath || '/').split('?')[0].replace(/\/+$/, '') || '/';
+  if (cleanIncoming.toLowerCase() !== canonicalPath.toLowerCase()) {
+    return canonicalPath;
+  }
+  return null;
+}
+
 const COUNTRY_META: Record<string, { label: string; title: string; desc: string }> = {
   usa: {
     label: 'United States Edition',
@@ -873,6 +898,114 @@ async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]>
   return items;
 }
 
+function slugifyCategoryToken(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+}
+
+async function fetchCategoryPostsAndMeta(categorySlug: string): Promise<{
+  name: string;
+  slug: string;
+  metaTitle: string;
+  metaDescription: string;
+  posts: CountryPostSummary[];
+}> {
+  const cleanSlug = slugifyCategoryToken(categorySlug) || 'news';
+  let catName = cleanSlug
+    .split('-')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+  let metaTitle = '';
+  let metaDescription = '';
+
+  try {
+    const [catDocs, postDocs] = await Promise.all([
+      queryFirestore({
+        from: [{ collectionId: 'categories' }],
+        limit: 100,
+      }).catch(() => []),
+      queryFirestore({
+        from: [{ collectionId: 'posts' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'published' },
+          },
+        },
+        limit: 100,
+      }).catch(() => []),
+    ]);
+
+    for (const cf of catDocs) {
+      const cName = readStr(cf, 'name').trim();
+      const cSlug = slugifyCategoryToken(readStr(cf, 'slug') || cName);
+      if (cSlug === cleanSlug || cName.toLowerCase() === categorySlug.toLowerCase().trim()) {
+        if (cName) catName = cName;
+        metaTitle = readStr(cf, 'metaTitle').trim();
+        metaDescription = readStr(cf, 'metaDescription').trim();
+        break;
+      }
+    }
+
+    const posts = postDocs
+      .map((f) => {
+        const slug = readStr(f, 'slug') || readStr(f, 'id');
+        const primaryCat = readStr(f, 'category');
+        const arrCats = Array.isArray(f?.categories?.arrayValue?.values)
+          ? f.categories.arrayValue.values.map((v: any) => String(v?.stringValue || '').trim()).filter(Boolean)
+          : [];
+        const allCats = [primaryCat, ...arrCats].filter(Boolean);
+        return {
+          title: readStr(f, 'title'),
+          slug,
+          excerpt: readStr(f, 'excerpt') || readStr(f, 'subtitle'),
+          targetCountry: readStr(f, 'targetCountry').toLowerCase().trim(),
+          featuredImage: readStr(f, 'featuredImage'),
+          publishedAt: readStr(f, 'publishedAt') || readStr(f, 'createdAt'),
+          allCats,
+          hydrateRecord: buildHydratedPostRecord(f, slug),
+        };
+      })
+      .filter((p) => {
+        if (!p.title || !p.slug) return false;
+        return p.allCats.some(
+          (c) => slugifyCategoryToken(c) === cleanSlug || c.toLowerCase().trim() === catName.toLowerCase()
+        );
+      })
+      .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
+      .slice(0, 40)
+      .map(({ title, slug, excerpt, targetCountry, featuredImage, hydrateRecord }) => ({
+        title,
+        slug,
+        excerpt,
+        targetCountry,
+        featuredImage,
+        hydrateRecord,
+      }));
+
+    return {
+      name: catName,
+      slug: cleanSlug,
+      metaTitle,
+      metaDescription,
+      posts,
+    };
+  } catch {
+    return {
+      name: catName,
+      slug: cleanSlug,
+      metaTitle,
+      metaDescription,
+      posts: [],
+    };
+  }
+}
+
 async function fetchPublishedAffiliateProducts(): Promise<
   Array<{
     id: string;
@@ -943,16 +1076,18 @@ async function fetchPublishedAffiliateProducts(): Promise<
 export async function injectSeoIntoHtml(
   templateHtml: string,
   options: {
-    type: 'article' | 'page' | 'country' | 'home' | 'affiliate';
+    type: 'article' | 'page' | 'country' | 'home' | 'affiliate' | 'category';
     slug?: string;
     country?: string;
     baseUrl: string;
     isSearchQuery?: boolean;
   }
 ): Promise<string> {
-  const cleanBase = options.baseUrl.replace(/\/+$/, '');
+  const cleanBase = options.baseUrl
+    .replace(/\/+$/, '')
+    .replace(/^https?:\/\/official1\.online$/i, 'https://www.official1.online');
   const countryKey = (options.country || '').toLowerCase().trim();
-  const [entity, siteCfg, countryPosts, affiliateItems] = await Promise.all([
+  const [entity, siteCfg, countryPosts, affiliateItems, categoryData] = await Promise.all([
     options.type === 'article' || options.type === 'page'
       ? fetchEntityBySlug(options.type, options.slug || '')
       : Promise.resolve(null),
@@ -963,6 +1098,9 @@ export async function injectSeoIntoHtml(
       ? fetchCountryPosts('global')
       : Promise.resolve([]),
     options.type === 'affiliate' ? fetchPublishedAffiliateProducts() : Promise.resolve([]),
+    options.type === 'category' && options.slug
+      ? fetchCategoryPostsAndMeta(options.slug)
+      : Promise.resolve(null),
   ]);
 
   let html = templateHtml;
@@ -1144,6 +1282,64 @@ export async function injectSeoIntoHtml(
     </div>`;
 
     html = html.replace(/<div\s+id="root"\s*><\/div>/i, countryBody);
+    return html;
+  }
+
+  if (options.type === 'category' && categoryData) {
+    const canonicalUrl = `${cleanBase}/category/${encodeURIComponent(categoryData.slug)}`;
+    const catTitle = categoryData.metaTitle || `${categoryData.name} News & Analysis`;
+    const fullTitle = `${catTitle} ${siteCfg.titleSeparator} ${siteCfg.siteName}`;
+    const catDesc =
+      categoryData.metaDescription ||
+      `Latest verified ${categoryData.name} news, reports, and in-depth analysis on ${siteCfg.siteName}.`;
+    const leadPostImage =
+      categoryData.posts.find((p) => p.featuredImage && !p.featuredImage.startsWith('data:'))?.featuredImage || '';
+    const catOgImage = resolveAbsoluteSocialImage(leadPostImage, cleanBase, siteCfg.defaultOgImage);
+    const catRobots = categoryData.posts.length > 0 ? defaultRobots : 'noindex, follow';
+
+    html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(fullTitle)}</title>`);
+    html = html.replace(
+      /<meta\s+name="description"[^>]*>/i,
+      `<meta name="description" content="${escapeHtml(catDesc)}" />`
+    );
+    html = injectSocialMetaTags(html, {
+      title: catTitle,
+      description: catDesc,
+      canonicalUrl,
+      ogImage: catOgImage,
+      ogType: 'website',
+      robots: catRobots,
+      twitterHandle: siteCfg.twitterHandle,
+    });
+
+    if (categoryData.posts.length > 0) {
+      const catSsrScript = `<script id="alif-ssr-state" type="application/json">${serializeSafeJsonForHtml({
+        posts: categoryData.posts.map((p) => p.hydrateRecord),
+      })}</script>`;
+      html = html.replace(/<\/head>/i, `    ${catSsrScript}\n  </head>`);
+    }
+
+    const listMarkup = categoryData.posts
+      .map((p) => {
+        const href =
+          p.targetCountry === 'usa' || p.targetCountry === 'uk' || p.targetCountry === 'canada' || p.targetCountry === 'australia'
+            ? `/${p.targetCountry}/${encodeURIComponent(p.slug)}`
+            : `/news/${encodeURIComponent(p.slug)}`;
+        return `<li style="margin-bottom:16px;"><a href="${escapeHtml(href)}" style="font-size:20px;font-weight:700;color:#0f172a;text-decoration:none;">${escapeHtml(p.title)}</a><p style="margin:4px 0 0;color:#475569;font-size:14px;">${escapeHtml(p.excerpt)}</p></li>`;
+      })
+      .join('\n');
+
+    const catBody = `
+    <div id="root">
+      <main style="max-width:860px;margin:40px auto;padding:0 20px;font-family:Georgia,serif;color:#0f172a;line-height:1.6;">
+        <p style="font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#dc2626;font-weight:700;">${escapeHtml(siteCfg.siteName)} · Category</p>
+        <h1 style="font-size:32px;line-height:1.25;margin:8px 0 12px;">${escapeHtml(categoryData.name)} News</h1>
+        <p style="color:#475569;margin-bottom:24px;">${escapeHtml(catDesc)}</p>
+        <ul style="list-style:none;padding:0;margin:0;">${listMarkup}</ul>
+      </main>
+    </div>`;
+
+    html = html.replace(/<div\s+id="root"\s*><\/div>/i, catBody);
     return html;
   }
 
@@ -1602,3 +1798,33 @@ export async function injectSeoIntoHtml(
 
   return html;
 }
+
+/**
+ * Produces a strictly isolated HTML shell for private /p/:slug demo portfolio routes:
+ * strips all news metadata, canonical links, NewsMediaOrganization JSON-LD, GA, and AdSense tags,
+ * and enforces <meta name="robots" content="noindex, nofollow" />.
+ */
+export function buildIsolatedPortfolioHtml(templateHtml: string): string {
+  let out = String(templateHtml || '');
+
+  out = out.replace(/<title>[\s\S]*?<\/title>/i, '<title>Client Project Showcase</title>');
+  out = out.replace(/<meta\s+name=["']description["'][^>]*>\s*/gi, '');
+  out = out.replace(/<meta\s+name=["']robots["'][^>]*>\s*/gi, '');
+  out = out.replace(/<meta\s+name=["']google-site-verification["'][^>]*>\s*/gi, '');
+  out = out.replace(/<meta\s+name=["']google-adsense-account["'][^>]*>\s*/gi, '');
+  out = out.replace(/<link\s+rel=["']canonical["'][^>]*>\s*/gi, '');
+  out = out.replace(/<meta\s+property=["']og:[^"']*["'][^>]*>\s*/gi, '');
+  out = out.replace(/<meta\s+name=["']twitter:[^"']*["'][^>]*>\s*/gi, '');
+  out = out.replace(/<script\s+type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>\s*/gi, '');
+  out = out.replace(/<script[^>]*pagead2\.googlesyndication\.com\/pagead\/js\/adsbygoogle\.js[^>]*><\/script>\s*/gi, '');
+  out = out.replace(/<script[^>]*googletagmanager\.com\/gtag\/js[^>]*><\/script>\s*/gi, '');
+  out = out.replace(/<script[^>]*data-alif-ga-init=["']true["'][^>]*>[\s\S]*?<\/script>\s*/gi, '');
+
+  out = out.replace(
+    /<\/head>/i,
+    '    <meta name="robots" content="noindex, nofollow" />\n  </head>'
+  );
+
+  return out;
+}
+

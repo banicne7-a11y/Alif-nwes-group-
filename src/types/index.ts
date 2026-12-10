@@ -344,3 +344,44 @@ export interface FooterConfig {
   copyrightText: string;
   columns: FooterColumn[];
 }
+
+export type PortfolioTemplateKey = '' | 'ecommerce' | 'agency' | 'saas' | 'editorial';
+
+export interface PortfolioConfig {
+  id: string;
+  brandName: string;
+  brandSubtitle?: string;
+  heroTitle?: string;
+  heroDescription?: string;
+  secretSlug: string;
+  isActive: boolean;
+  requirePin?: boolean;
+  pinHash?: string;
+  fiverrUrl?: string;
+  ctaLabel?: string;
+  contactEmail?: string;
+  contactUrl?: string;
+  footerText?: string;
+  updatedAt?: string;
+}
+
+export interface PortfolioProject {
+  id: string;
+  title: string;
+  category: string;
+  tagline?: string;
+  description?: string;
+  liveUrl: string;
+  builtInTemplate?: PortfolioTemplateKey;
+  imageUrl?: string;
+  techStack?: string;
+  deliveryTime?: string;
+  highlights?: string[];
+  isFeatured?: boolean;
+  status: 'published' | 'draft';
+  clicks: number;
+  sortOrder?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+

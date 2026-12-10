@@ -25,6 +25,8 @@ import { AppearanceView } from './components/appearance/AppearanceView';
 import { SecurityBackupView } from './components/security/SecurityBackupView';
 import { SettingsView } from './components/settings/SettingsView';
 import { AffiliateManagerView } from './components/affiliate/AffiliateManagerView';
+import { PortfolioShowcaseView } from './components/portfolio/PortfolioShowcaseView';
+import { DemoPortfolioManagerView } from './components/portfolio/DemoPortfolioManagerView';
 import { PublicWebsiteView } from './components/website/PublicWebsiteView';
 import { ToastContainer } from './components/common/ToastContainer';
 import { db } from './services/db';
@@ -98,12 +100,14 @@ export default function App() {
 
   // Synchronize browser address bar, real-time Firestore state, and SEO meta tags
   React.useEffect(() => {
-    applyGoogleVerificationTag();
-    applyAdSenseVerificationTags();
+    if (parseCurrentRoute().type !== 'portfolio') {
+      applyGoogleVerificationTag();
+      applyAdSenseVerificationTags();
+    }
 
     const handleSync = () => {
       const currentPath = typeof window !== 'undefined' ? window.location.pathname : '/';
-      if (!currentPath.startsWith('/admin')) {
+      if (!currentPath.startsWith('/admin') && !currentPath.startsWith('/p/')) {
         const matchedRule = matchClientRedirectRule(currentPath);
         if (matchedRule && matchedRule.type !== '410' && matchedRule.targetUrl) {
           if (matchedRule.targetUrl.startsWith('http')) {
@@ -117,6 +121,12 @@ export default function App() {
       }
 
       const route = parseCurrentRoute();
+      if (route.type === 'portfolio') {
+        setIsWebsiteMode(true);
+        setPreviewArticle(null);
+        setPreviewPage(null);
+        return;
+      }
       if (route.type === 'admin') {
         if (!authService.isAuthenticated()) {
           setIsWebsiteMode(true);
@@ -168,12 +178,19 @@ export default function App() {
         setIsWebsiteMode(true);
         setPreviewArticle(null);
         setPreviewPage(null);
+        const origin = typeof window !== 'undefined' ? window.location.origin : 'https://www.official1.online';
         const catObj = db.getCategories().find(
           (c) => c.slug.toLowerCase() === route.slug.toLowerCase() || c.name.toLowerCase() === route.slug.toLowerCase()
         );
+        const canonicalSlug = (catObj?.slug || route.slug || '')
+          .toLowerCase()
+          .trim()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '');
         updatePageSeo({
-          title: catObj?.metaTitle || `${catObj?.name || route.slug.toUpperCase()} News`,
-          description: catObj?.metaDescription || `Latest verified ${route.slug} news, analysis, and coverage.`,
+          title: catObj?.metaTitle || `${catObj?.name || route.slug.toUpperCase()} News & Analysis`,
+          description: catObj?.metaDescription || `Latest verified ${catObj?.name || route.slug} news, reports, and in-depth analysis.`,
+          canonicalUrl: canonicalSlug ? `${origin}/category/${encodeURIComponent(canonicalSlug)}` : undefined,
         });
       } else if (route.type === 'affiliate') {
         setIsWebsiteMode(true);
@@ -309,7 +326,8 @@ export default function App() {
         setIsWebsiteMode(true);
         setPreviewArticle(null);
         setPreviewPage(null);
-        applyHomeSeoToHead();
+        const origin = typeof window !== 'undefined' ? window.location.origin : 'https://www.official1.online';
+        applyHomeSeoToHead(undefined, undefined, `${origin}/`);
       }
     };
 
@@ -318,13 +336,15 @@ export default function App() {
     const unsubscribeDb = db.subscribe(() => {
       setDbRevision((r) => r + 1);
       setPendingSyncCount(db.getPendingSyncCount());
-      applyGoogleVerificationTag();
-      applyAdSenseVerificationTags();
+      const route = parseCurrentRoute();
+      if (route.type !== 'portfolio') {
+        applyGoogleVerificationTag();
+        applyAdSenseVerificationTags();
+      }
       const prunedCount = db.runOneTimeAdminEmptyCategoryPrune();
       if (prunedCount > 0) {
         toast.info(`${prunedCount}টি খালি ক্যাটাগরি সরানো হয়েছে—এখন শুধু পোস্ট থাকা ক্যাটাগরিগুলোই রয়েছে।`);
       }
-      const route = parseCurrentRoute();
       if (route.type === 'article' || route.type === 'page' || route.type === 'affiliate') {
         handleSync();
       }
@@ -446,6 +466,19 @@ export default function App() {
 
   // If user is in public website mode (DEFAULT for all visitors)
   if (isWebsiteMode) {
+    const activePublicRoute = parseCurrentRoute();
+    if (activePublicRoute.type === 'portfolio') {
+      return (
+        <>
+          <ToastContainer />
+          <PortfolioShowcaseView
+            secretSlug={activePublicRoute.secretSlug}
+            initialTemplate={activePublicRoute.demoTemplate}
+          />
+        </>
+      );
+    }
+
     return (
       <>
         <ToastContainer />
@@ -602,6 +635,17 @@ export default function App() {
                 setPreviewPage(null);
                 setIsWebsiteMode(true);
                 navigateTo('/affiliated-produts');
+              }}
+            />
+          )}
+
+          {currentView === 'portfolio' && (
+            <DemoPortfolioManagerView
+              onOpenPublicPortfolio={(slug) => {
+                setPreviewArticle(null);
+                setPreviewPage(null);
+                setIsWebsiteMode(true);
+                navigateTo(`/p/${encodeURIComponent(slug)}`);
               }}
             />
           )}

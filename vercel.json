@@ -1,6 +1,18 @@
 {
   "buildCommand": "vite build && mv dist/index.html dist/app-shell.html",
   "outputDirectory": "dist",
+  "redirects": [
+    {
+      "source": "/affiliated-products",
+      "destination": "/affiliated-produts",
+      "permanent": true
+    },
+    {
+      "source": "/affiliated-products/:slug",
+      "destination": "/affiliated-produts/:slug",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     {
       "source": "/sitemap.xml",
@@ -21,6 +33,10 @@
     {
       "source": "/",
       "destination": "/api/render?type=home"
+    },
+    {
+      "source": "/global",
+      "destination": "/api/render?type=home&edition=global"
     },
     {
       "source": "/usa",
@@ -63,19 +79,15 @@
       "destination": "/api/render?type=page&slug=:slug"
     },
     {
+      "source": "/category/:slug",
+      "destination": "/api/render?type=category&slug=:slug"
+    },
+    {
       "source": "/affiliated-produts",
       "destination": "/api/render?type=affiliate"
     },
     {
       "source": "/affiliated-produts/:slug",
-      "destination": "/api/render?type=affiliate&slug=:slug"
-    },
-    {
-      "source": "/affiliated-products",
-      "destination": "/api/render?type=affiliate"
-    },
-    {
-      "source": "/affiliated-products/:slug",
       "destination": "/api/render?type=affiliate&slug=:slug"
     },
     {
@@ -89,6 +101,14 @@
     {
       "source": "/product/:path*",
       "destination": "/api/render?type=redirect"
+    },
+    {
+      "source": "/p/:slug",
+      "destination": "/api/render?type=portfolio&slug=:slug"
+    },
+    {
+      "source": "/p/:slug/demo/:tpl",
+      "destination": "/api/render?type=portfolio&slug=:slug"
     },
     {
       "source": "/((?!api/|media/|app-shell\\.html|index\\.html).*)",

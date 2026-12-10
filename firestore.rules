@@ -240,6 +240,67 @@ service cloud.firestore {
         && (!('clicks' in data) || (data.clicks is number && data.clicks >= 0));
     }
 
+    function isValidPortfolioConfig(data) {
+      return data.keys().hasAll(['id', 'brandName', 'secretSlug', 'isActive'])
+        && data.keys().hasOnly([
+          'id', 'brandName', 'brandSubtitle', 'heroTitle', 'heroDescription',
+          'secretSlug', 'isActive', 'requirePin', 'pinHash',
+          'fiverrUrl', 'ctaLabel', 'contactEmail', 'contactUrl',
+          'footerText', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id.size() >= 4
+        && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 120
+        && data.secretSlug is string && data.secretSlug == data.id
+        && data.isActive is bool
+        && (!('brandSubtitle' in data) || (data.brandSubtitle is string && data.brandSubtitle.size() <= 200))
+        && (!('heroTitle' in data) || (data.heroTitle is string && data.heroTitle.size() <= 220))
+        && (!('heroDescription' in data) || (data.heroDescription is string && data.heroDescription.size() <= 800))
+        && (!('requirePin' in data) || data.requirePin is bool)
+        && (!('pinHash' in data) || (data.pinHash is string && data.pinHash.size() <= 128))
+        && (!('fiverrUrl' in data) || (data.fiverrUrl is string && data.fiverrUrl.size() <= 600))
+        && (!('ctaLabel' in data) || (data.ctaLabel is string && data.ctaLabel.size() <= 60))
+        && (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 160))
+        && (!('contactUrl' in data) || (data.contactUrl is string && data.contactUrl.size() <= 600))
+        && (!('footerText' in data) || (data.footerText is string && data.footerText.size() <= 300))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidPortfolioSecret(data) {
+      return data.keys().hasAll(['id'])
+        && data.keys().hasOnly(['id', 'accessPin', 'updatedAt'])
+        && isValidId(data.id)
+        && (!('accessPin' in data) || (data.accessPin is string && data.accessPin.size() <= 32))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidPortfolioProject(data) {
+      return data.keys().hasAll(['id', 'title', 'category', 'liveUrl', 'status'])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'tagline', 'description', 'liveUrl',
+          'builtInTemplate', 'imageUrl', 'techStack', 'deliveryTime',
+          'highlights', 'isFeatured', 'status', 'clicks', 'sortOrder',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.liveUrl is string && data.liveUrl.size() >= 1 && data.liveUrl.size() <= 2000
+        && data.status in ['published', 'draft']
+        && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 300))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2500))
+        && (!('builtInTemplate' in data) || data.builtInTemplate in ['', 'ecommerce', 'agency', 'saas', 'editorial'])
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 450000))
+        && (!('techStack' in data) || (data.techStack is string && data.techStack.size() <= 200))
+        && (!('deliveryTime' in data) || (data.deliveryTime is string && data.deliveryTime.size() <= 40))
+        && (!('highlights' in data) || (data.highlights is list && data.highlights.size() <= 8 && (data.highlights.size() == 0 || (data.highlights[0] is string && data.highlights[0].size() <= 120))))
+        && (!('isFeatured' in data) || data.isFeatured is bool)
+        && (!('clicks' in data) || (data.clicks is number && data.clicks >= 0))
+        && (!('sortOrder' in data) || data.sortOrder is number)
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
     // ---------------------------------------------------------
     // Collection Rules
     // ---------------------------------------------------------
@@ -374,6 +435,38 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    match /portfolio_config/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if isAdmin();
+      allow create, update: if isValidId(configId) && isAdmin() && isValidPortfolioConfig(incoming());
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    match /portfolio_secrets/{configId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(configId) && isAdmin() && isValidPortfolioSecret(incoming());
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    match /portfolio_projects/{projectId} {
+      allow get: if isValidId(projectId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(projectId) && isAdmin() && isValidPortfolioProject(incoming());
+      allow update: if isValidId(projectId) && isValidPortfolioProject(incoming()) && (
+        isAdmin() ||
+        (
+          existing().status == 'published' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['clicks']) &&
+          incoming().clicks is number &&
+          (
+            (('clicks' in existing()) && existing().clicks is number && incoming().clicks == existing().clicks + 1) ||
+            (!('clicks' in existing()) && incoming().clicks == 1)
+          )
+        )
+      );
+      allow delete: if isValidId(projectId) && isAdmin();
     }
   }
 }

@@ -29,6 +29,7 @@ import {
   Radio,
   Calendar,
   ShoppingBag,
+  Briefcase,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -294,6 +295,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span>Amazon Affiliate</span>
             </div>
             <span className="text-[10px] text-amber-400 font-bold">Store</span>
+          </button>
+
+          {/* Private Fiverr Demo Portfolio */}
+          <button
+            onClick={() => handleNav('portfolio')}
+            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+              currentView === 'portfolio'
+                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40 font-semibold'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <Briefcase className="w-4 h-4 text-sky-400" />
+              <span>Demo Portfolio</span>
+            </div>
+            <span className="text-[10px] text-emerald-400 font-bold">Private</span>
           </button>
 
           {/* Static Pages */}

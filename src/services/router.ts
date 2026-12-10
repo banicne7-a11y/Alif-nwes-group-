@@ -3,6 +3,7 @@ import { CountryRouteSlug, isCountryEditionSlug } from '../utils/countryEditions
 export type RouteInfo =
   | { type: 'home' }
   | { type: 'affiliate'; productSlug?: string }
+  | { type: 'portfolio'; secretSlug: string; demoTemplate?: string }
   | { type: 'country'; country: CountryRouteSlug }
   | { type: 'article'; slug: string; country?: CountryRouteSlug }
   | { type: 'page'; slug: string }
@@ -18,6 +19,21 @@ export function parseCurrentRoute(
   // Normalize path
   const cleanPath = pathname.replace(/\/+$/, '') || '/';
   const lowerPath = cleanPath.toLowerCase();
+
+  // Standalone Private Fiverr Demo Portfolio: /p/:secretSlug or /p/:secretSlug/demo/:template
+  if (lowerPath === '/p' || lowerPath.startsWith('/p/')) {
+    const parts = cleanPath.split('/').filter(Boolean);
+    const secretSlug = parts[1] ? decodeURIComponent(parts[1]).toLowerCase() : '';
+    const demoTemplate =
+      parts[2]?.toLowerCase() === 'demo' && parts[3]
+        ? decodeURIComponent(parts[3]).toLowerCase()
+        : undefined;
+    return {
+      type: 'portfolio',
+      secretSlug: secretSlug || 'invalid',
+      demoTemplate,
+    };
+  }
 
   if (lowerPath === '/affiliated-produts' || lowerPath === '/affiliated-products') {
     return { type: 'affiliate' };

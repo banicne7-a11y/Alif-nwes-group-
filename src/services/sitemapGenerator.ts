@@ -107,8 +107,14 @@ type SitemapDataPayload = {
 const SITEMAP_CACHE_TTL_MS = 10 * 60 * 1000;
 const cachedSitemapByBase = new Map<string, { expiresAt: number; data: SitemapDataPayload }>();
 
+function normalizeCanonicalBaseUrl(baseUrl: string): string {
+  return baseUrl
+    .replace(/\/+$/, '')
+    .replace(/^https?:\/\/official1\.online$/i, 'https://www.official1.online');
+}
+
 async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload> {
-  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const cleanBase = normalizeCanonicalBaseUrl(baseUrl);
   const now = Date.now();
   const cached = cachedSitemapByBase.get(cleanBase);
   if (cached && now < cached.expiresAt) {
@@ -259,15 +265,23 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
     priority: '0.7',
   }));
 
-  const pages: SitemapUrlItem[] = pageFields
-    .map((f) => readStringField(f, 'slug'))
-    .filter(Boolean)
-    .map((slug) => ({
+  const seenPageSlugs = new Set<string>();
+  const pages: SitemapUrlItem[] = [];
+  for (const f of pageFields) {
+    const slug = readStringField(f, 'slug').trim();
+    const normSlug = slug.toLowerCase();
+    if (!slug || seenPageSlugs.has(normSlug)) continue;
+    seenPageSlugs.add(normSlug);
+    const pageSeoFields = f?.seo?.mapValue?.fields;
+    const pageRobots = readStringField(pageSeoFields, 'metaRobots').toLowerCase();
+    if (pageRobots.includes('noindex')) continue;
+    pages.push({
       loc: `${cleanBase}/page/${encodeURIComponent(slug)}`,
-      lastmod: today,
+      lastmod: toIsoDate(readStringField(f, 'updatedAt') || readStringField(f, 'createdAt')),
       changefreq: 'weekly',
       priority: '0.6',
-    }));
+    });
+  }
 
   const affiliateProducts: SitemapUrlItem[] = affiliateFields
     .map<SitemapUrlItem | null>((f) => {
@@ -307,12 +321,12 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
 }
 
 export async function generateStandardSitemapXml(baseUrl: string): Promise<string> {
-  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const cleanBase = normalizeCanonicalBaseUrl(baseUrl);
   const today = new Date().toISOString().slice(0, 10);
   const { posts, countryEditions, categories, pages, affiliateProducts, enableImageSitemap } =
     await fetchLiveSitemapData(cleanBase);
 
-  const urls: SitemapUrlItem[] = [
+  const rawUrls: SitemapUrlItem[] = [
     {
       loc: `${cleanBase}/`,
       lastmod: posts[0]?.lastmod || today,
@@ -331,6 +345,13 @@ export async function generateStandardSitemapXml(baseUrl: string): Promise<strin
     ...categories,
     ...pages,
   ];
+
+  const seenLocs = new Set<string>();
+  const urls = rawUrls.filter((u) => {
+    if (!u.loc || seenLocs.has(u.loc)) return false;
+    seenLocs.add(u.loc);
+    return true;
+  });
 
   const imageNs = enableImageSitemap ? ' xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"' : '';
 
@@ -356,7 +377,7 @@ ${urls
 }
 
 export async function generateNewsSitemapXml(baseUrl: string): Promise<string> {
-  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const cleanBase = normalizeCanonicalBaseUrl(baseUrl);
   const { posts, siteName } = await fetchLiveSitemapData(cleanBase);
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -382,13 +403,14 @@ ${posts
 }
 
 export function generateRobotsTxt(baseUrl: string): string {
-  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const cleanBase = normalizeCanonicalBaseUrl(baseUrl);
   return `User-agent: *
 Allow: /
 Allow: /api/media
 Allow: /media/
 Disallow: /admin/
 Disallow: /api/
+Disallow: /p/
 
 Sitemap: ${cleanBase}/sitemap.xml
 Sitemap: ${cleanBase}/google-news-sitemap.xml
@@ -415,6 +437,7 @@ function normalizeRobotsTxt(raw: string, cleanBase: string): string {
 
   const hasAllowApiMedia = lines.some((l) => /^Allow:\s*\/api\/media/i.test(l));
   const hasAllowMedia = lines.some((l) => /^Allow:\s*\/media\/?/i.test(l));
+  const hasDisallowP = lines.some((l) => /^Disallow:\s*\/p\/?/i.test(l));
   const normalizedLines: string[] = [];
   for (const line of lines) {
     if (/^Disallow:\s*\/api\//i.test(line)) {
@@ -422,6 +445,14 @@ function normalizeRobotsTxt(raw: string, cleanBase: string): string {
       if (!hasAllowMedia) normalizedLines.push('Allow: /media/');
     }
     normalizedLines.push(line);
+  }
+  if (!hasDisallowP) {
+    const firstSitemapIdx = normalizedLines.findIndex((l) => /^Sitemap:/i.test(l));
+    if (firstSitemapIdx >= 0) {
+      normalizedLines.splice(firstSitemapIdx, 0, 'Disallow: /p/');
+    } else {
+      normalizedLines.push('Disallow: /p/');
+    }
   }
 
   let result = normalizedLines.join('\n');
@@ -434,7 +465,7 @@ function normalizeRobotsTxt(raw: string, cleanBase: string): string {
 let cachedRobotsTxt: { expiresAt: number; value: string } | null = null;
 
 export async function generateDynamicRobotsTxt(baseUrl: string): Promise<string> {
-  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const cleanBase = normalizeCanonicalBaseUrl(baseUrl);
   const now = Date.now();
   if (cachedRobotsTxt && now < cachedRobotsTxt.expiresAt) {
     return cachedRobotsTxt.value;
@@ -452,7 +483,7 @@ export async function generateDynamicRobotsTxt(baseUrl: string): Promise<string>
     if (cachedRobotsTxt) return cachedRobotsTxt.value;
   }
 
-  return generateRobotsTxt(baseUrl);
+  return generateRobotsTxt(cleanBase);
 }
 
 let cachedAdsTxt: { expiresAt: number; value: string } | null = null;

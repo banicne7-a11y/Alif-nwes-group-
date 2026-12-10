@@ -67,10 +67,17 @@ export function applyDynamicFavicon(customUrl?: string): string {
   return href;
 }
 
+function isPrivatePortfolioPath(): boolean {
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname.toLowerCase();
+  return p === '/p' || p.startsWith('/p/');
+}
+
 /**
  * Dynamically injects Google, Bing, Yandex webmaster verification tags in document <head>.
  */
 export function applyGoogleVerificationTag(code?: string): string {
+  if (isPrivatePortfolioPath()) return '';
   const settings = db.getSettings();
   const rawCode = code !== undefined ? code : settings.searchConsoleCode;
   const cleanCode = cleanGoogleVerificationCode(rawCode);
@@ -108,8 +115,10 @@ export function applyGoogleAnalyticsTag(gaId?: string): string {
   const isRealGa = Boolean(cleanId && cleanId !== PLACEHOLDER_GA_ID);
 
   if (typeof document !== 'undefined' && isRealGa) {
-    const isAdminRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
-    if (isAdminRoute) {
+    const isAdminOrPrivate =
+      typeof window !== 'undefined' &&
+      (window.location.pathname.startsWith('/admin') || isPrivatePortfolioPath());
+    if (isAdminOrPrivate) {
       return cleanId;
     }
     let script = document.querySelector<HTMLScriptElement>('script[data-alif-ga="true"]');
@@ -150,6 +159,7 @@ export function isValidAdSensePublisherId(input?: string): boolean {
 }
 
 export function applyAdSenseVerificationTags(code?: string): string {
+  if (isPrivatePortfolioPath()) return '';
   const settings = db.getSettings();
   const raw = code !== undefined ? code : settings.adsenseClientId;
   const cleanId = cleanAdSensePublisherId(raw);
@@ -366,7 +376,11 @@ export function applyPostSeoToHead(post: Post) {
   });
 }
 
-export function applyHomeSeoToHead(titleOverride?: string, descriptionOverride?: string) {
+export function applyHomeSeoToHead(
+  titleOverride?: string,
+  descriptionOverride?: string,
+  canonicalUrlOverride?: string
+) {
   const settings = db.getSettings();
   const rankSeo = settings.rankSeo;
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://www.official1.online';
@@ -376,6 +390,7 @@ export function applyHomeSeoToHead(titleOverride?: string, descriptionOverride?:
     title: titleOverride || rankSeo?.homeSeoTitle || `${siteName} - America's 24/7 Live News Portal`,
     noSiteSuffix: !titleOverride && Boolean(rankSeo?.homeSeoTitle),
     description: descriptionOverride || rankSeo?.homeSeoDescription,
+    canonicalUrl: canonicalUrlOverride,
     ogTitle: !titleOverride ? rankSeo?.defaultOgTitle : undefined,
     ogDescription: !titleOverride ? rankSeo?.defaultOgDescription : descriptionOverride,
     ogImage: rankSeo?.defaultOgImage,

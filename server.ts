@@ -12,8 +12,10 @@ import {
 } from './src/services/sitemapGenerator';
 import {
   injectSeoIntoHtml,
+  buildIsolatedPortfolioHtml,
   resolveSsrRedirect,
   getEntityRedirectIfAny,
+  getCanonicalArticlePathIfMismatched,
 } from './src/services/ssrSeoRenderer';
 import { resolveMediaAsset } from './src/services/mediaServer';
 import { fetchGoogleTrendsFeed, runGeminiEditorialAction } from './src/services/trendsAndAiServer';
@@ -388,10 +390,10 @@ async function startServer() {
       appType: 'spa',
     });
 
-    app.get('/', async (req, res, next) => {
+    app.get(['/', '/global'], async (req, res, next) => {
       try {
-        if (maybeRedirectHome(req, res)) return;
-        const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
+        if (req.path !== '/global' && maybeRedirectHome(req, res)) return;
+        const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
         const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
         const baseUrl = `${protocol}://${host}`;
         const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
@@ -407,16 +409,42 @@ async function startServer() {
       }
     });
 
-    app.get(['/affiliated-produts', '/affiliated-produts/:slug', '/affiliated-products', '/affiliated-products/:slug'], async (req, res, next) => {
+    app.get(['/affiliated-products', '/affiliated-products/:slug'], (req, res) => {
+      const target = req.params.slug
+        ? `/affiliated-produts/${encodeURIComponent(req.params.slug)}`
+        : '/affiliated-produts';
+      return res.redirect(301, target);
+    });
+
+    app.get(['/affiliated-produts', '/affiliated-produts/:slug'], async (req, res, next) => {
       try {
         if (await handleGlobalRedirect(req, res)) return;
-        const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
+        const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
         const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
         const baseUrl = `${protocol}://${host}`;
         const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
         const finalHtml = await injectSeoIntoHtml(transformed, {
           type: 'affiliate',
+          slug: req.params.slug,
+          baseUrl,
+        });
+        res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+      } catch (e) {
+        next(e);
+      }
+    });
+
+    app.get('/category/:slug', async (req, res, next) => {
+      try {
+        if (await handleGlobalRedirect(req, res)) return;
+        const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+        const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+        const baseUrl = `${protocol}://${host}`;
+        const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const finalHtml = await injectSeoIntoHtml(transformed, {
+          type: 'category',
           slug: req.params.slug,
           baseUrl,
         });
@@ -445,7 +473,14 @@ async function startServer() {
               return;
             }
           }
-          const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
+          if (type === 'article' && slug) {
+            const canonicalArticlePath = await getCanonicalArticlePathIfMismatched(req.path, slug);
+            if (canonicalArticlePath) {
+              res.redirect(301, canonicalArticlePath);
+              return;
+            }
+          }
+          const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
           const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
           const baseUrl = `${protocol}://${host}`;
           const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
@@ -463,6 +498,24 @@ async function startServer() {
       }
     );
 
+    app.get(['/p/:slug', '/p/:slug/demo/:tpl'], async (req, res, next) => {
+      try {
+        const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const isolated = buildIsolatedPortfolioHtml(transformed);
+        res
+          .status(200)
+          .set({
+            'Content-Type': 'text/html',
+            'X-Robots-Tag': 'noindex, nofollow',
+            'Cache-Control': 'no-store',
+          })
+          .end(isolated);
+      } catch (e) {
+        next(e);
+      }
+    });
+
     app.get(['/tag/*', '/product/*'], async (req, res, next) => {
       if (await handleGlobalRedirect(req, res)) return;
       next();
@@ -475,9 +528,9 @@ async function startServer() {
       return fs.existsSync(shell) ? shell : path.resolve(__dirname, 'dist', 'index.html');
     };
     app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('/', async (req, res) => {
-      if (maybeRedirectHome(req, res)) return;
-      const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
+    app.get(['/', '/global'], async (req, res) => {
+      if (req.path !== '/global' && maybeRedirectHome(req, res)) return;
+      const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
       const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
       const baseUrl = `${protocol}://${host}`;
       const distHtml = fs.readFileSync(resolveProdShellPath(), 'utf8');
@@ -488,14 +541,33 @@ async function startServer() {
       });
       res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
     });
-    app.get(['/affiliated-produts', '/affiliated-produts/:slug', '/affiliated-products', '/affiliated-products/:slug'], async (req, res) => {
+    app.get(['/affiliated-products', '/affiliated-products/:slug'], (req, res) => {
+      const target = req.params.slug
+        ? `/affiliated-produts/${encodeURIComponent(req.params.slug)}`
+        : '/affiliated-produts';
+      return res.redirect(301, target);
+    });
+    app.get(['/affiliated-produts', '/affiliated-produts/:slug'], async (req, res) => {
       if (await handleGlobalRedirect(req, res)) return;
-      const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
+      const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
       const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
       const baseUrl = `${protocol}://${host}`;
       const distHtml = fs.readFileSync(resolveProdShellPath(), 'utf8');
       const finalHtml = await injectSeoIntoHtml(distHtml, {
         type: 'affiliate',
+        slug: req.params.slug,
+        baseUrl,
+      });
+      res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+    });
+    app.get('/category/:slug', async (req, res) => {
+      if (await handleGlobalRedirect(req, res)) return;
+      const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+      const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+      const baseUrl = `${protocol}://${host}`;
+      const distHtml = fs.readFileSync(resolveProdShellPath(), 'utf8');
+      const finalHtml = await injectSeoIntoHtml(distHtml, {
+        type: 'category',
         slug: req.params.slug,
         baseUrl,
       });
@@ -519,7 +591,14 @@ async function startServer() {
             return;
           }
         }
-        const host = req.get('x-forwarded-host') || req.get('host') || 'official1.online';
+        if (type === 'article' && slug) {
+          const canonicalArticlePath = await getCanonicalArticlePathIfMismatched(req.path, slug);
+          if (canonicalArticlePath) {
+            res.redirect(301, canonicalArticlePath);
+            return;
+          }
+        }
+        const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
         const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
         const baseUrl = `${protocol}://${host}`;
         const distHtml = fs.readFileSync(resolveProdShellPath(), 'utf8');
@@ -532,6 +611,18 @@ async function startServer() {
         res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
       }
     );
+    app.get(['/p/:slug', '/p/:slug/demo/:tpl'], async (_req, res) => {
+      const distHtml = fs.readFileSync(resolveProdShellPath(), 'utf8');
+      const isolated = buildIsolatedPortfolioHtml(distHtml);
+      res
+        .status(200)
+        .set({
+          'Content-Type': 'text/html',
+          'X-Robots-Tag': 'noindex, nofollow',
+          'Cache-Control': 'no-store',
+        })
+        .end(isolated);
+    });
     app.get('*', async (req, res) => {
       if (await handleGlobalRedirect(req, res)) return;
       res.sendFile(resolveProdShellPath());

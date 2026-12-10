@@ -2,8 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import {
   injectSeoIntoHtml,
+  buildIsolatedPortfolioHtml,
   resolveSsrRedirect,
   getEntityRedirectIfAny,
+  getCanonicalArticlePathIfMismatched,
 } from '../src/services/ssrSeoRenderer.js';
 import { getEditionFromIsoCountry } from '../src/utils/countryEditions.js';
 
@@ -20,6 +22,16 @@ export default async function handler(req: any, res: any) {
 
     const rawUrl = String(req.url || '/');
     const requestPath = rawUrl.split('?')[0];
+
+    // Canonicalize /affiliated-products alias to /affiliated-produts with 301
+    if (requestPath === '/affiliated-products' || requestPath.startsWith('/affiliated-products/')) {
+      const suffix = requestPath.slice('/affiliated-products'.length);
+      res.statusCode = 301;
+      res.setHeader('Location', `/affiliated-produts${suffix}`);
+      res.setHeader('Cache-Control', 'public, s-maxage=3600');
+      res.end();
+      return;
+    }
 
     // Check Rank SEO global redirects (301/302/410) first
     const matchedRedirect = await resolveSsrRedirect(requestPath);
@@ -39,9 +51,12 @@ export default async function handler(req: any, res: any) {
     }
 
     const rawType = String(req.query?.type || 'article').toLowerCase();
-    const type: 'article' | 'page' | 'country' | 'home' | 'affiliate' =
+    const isPortfolio = rawType === 'portfolio' || requestPath.startsWith('/p/');
+    const type: 'article' | 'page' | 'country' | 'home' | 'affiliate' | 'category' =
       rawType === 'affiliate'
         ? 'affiliate'
+        : rawType === 'category'
+        ? 'category'
         : rawType === 'page'
         ? 'page'
         : rawType === 'country'
@@ -64,6 +79,18 @@ export default async function handler(req: any, res: any) {
       }
     }
 
+    // Redirect mismatched article URLs (e.g. /news/{slug} when post belongs to /usa/{slug}) with 301
+    if (type === 'article' && slug && !requestPath.startsWith('/api/')) {
+      const canonicalArticlePath = await getCanonicalArticlePathIfMismatched(requestPath, slug);
+      if (canonicalArticlePath) {
+        res.statusCode = 301;
+        res.setHeader('Location', canonicalArticlePath);
+        res.setHeader('Cache-Control', 'public, s-maxage=600');
+        res.end();
+        return;
+      }
+    }
+
     // Auto Geo-Redirect ONLY on root '/' for human visitors from Tier-1 editions (never redirect bots/crawlers!)
     if (type === 'home') {
       const uaHeader = req.headers?.['user-agent'] || '';
@@ -71,6 +98,7 @@ export default async function handler(req: any, res: any) {
       const isBot = BOT_UA_REGEX.test(ua);
       const cookieHeader = String(req.headers?.cookie || '');
       const hasOverride =
+        requestPath === '/global' ||
         req.query?.noredirect === '1' ||
         req.query?.edition === 'global' ||
         cookieHeader.includes('alif_edition_override=global');
@@ -116,6 +144,16 @@ export default async function handler(req: any, res: any) {
         }
         templateHtml = await fallbackRes.text();
       }
+    }
+
+    if (isPortfolio) {
+      const portfolioHtml = buildIsolatedPortfolioHtml(templateHtml);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-store');
+      res.statusCode = 200;
+      res.end(portfolioHtml);
+      return;
     }
 
     const isSearchQuery = Boolean(req.query?.search || req.query?.s);

@@ -282,6 +282,65 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "title", "amazonUrl", "status"]
+    },
+    "PortfolioConfig": {
+      "title": "PortfolioConfig",
+      "description": "Private unlisted showcase configuration keyed by secretSlug document ID",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "brandName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "brandSubtitle": { "type": "string", "maxLength": 200 },
+        "heroTitle": { "type": "string", "maxLength": 220 },
+        "heroDescription": { "type": "string", "maxLength": 800 },
+        "secretSlug": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isActive": { "type": "boolean" },
+        "requirePin": { "type": "boolean" },
+        "pinHash": { "type": "string", "maxLength": 128 },
+        "fiverrUrl": { "type": "string", "maxLength": 600 },
+        "ctaLabel": { "type": "string", "maxLength": 60 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "contactUrl": { "type": "string", "maxLength": 600 },
+        "footerText": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "brandName", "secretSlug", "isActive"]
+    },
+    "PortfolioSecret": {
+      "title": "PortfolioSecret",
+      "description": "Admin-only plaintext access PIN storage for private showcase",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accessPin": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id"]
+    },
+    "PortfolioProject": {
+      "title": "PortfolioProject",
+      "description": "Fiverr demo website showcase entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tagline": { "type": "string", "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 2500 },
+        "liveUrl": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "builtInTemplate": { "type": "string", "enum": ["", "ecommerce", "agency", "saas", "editorial"] },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "techStack": { "type": "string", "maxLength": 200 },
+        "deliveryTime": { "type": "string", "maxLength": 40 },
+        "highlights": { "type": "array" },
+        "isFeatured": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["published", "draft"] },
+        "clicks": { "type": "number" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "category", "liveUrl", "status"]
     }
   },
   "firestore": {
@@ -340,6 +399,18 @@
     "/affiliate_products/{productId}": {
       "schema": { "$ref": "#/entities/AffiliateProduct" },
       "description": "Amazon affiliate products curated for /affiliated-produts"
+    },
+    "/portfolio_config/{configId}": {
+      "schema": { "$ref": "#/entities/PortfolioConfig" },
+      "description": "Private unlisted Fiverr showcase settings indexed by secretSlug"
+    },
+    "/portfolio_secrets/{configId}": {
+      "schema": { "$ref": "#/entities/PortfolioSecret" },
+      "description": "Admin-only showcase PIN credentials"
+    },
+    "/portfolio_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/PortfolioProject" },
+      "description": "Demo website items displayed in the private portfolio showcase"
     }
   }
 }
