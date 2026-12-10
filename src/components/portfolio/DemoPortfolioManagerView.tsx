@@ -31,16 +31,17 @@ import {
 import {
   createDefaultPortfolioConfig,
   deletePortfolioProjectAsync,
+  extractSlugFromInput,
   fetchAdminPortfolioState,
   generateSecretSlug,
   getStarterSampleProjects,
   resolvePortfolioImage,
-  sanitizeSecretSlug,
   savePortfolioConfigAsync,
   savePortfolioProjectAsync,
   TEMPLATE_PREVIEW_IMAGES,
 } from '../../services/portfolioService';
 import { db } from '../../services/db';
+import { auth, onAuthStateChanged } from '../../services/firebase';
 import { isFirebaseAdminUser } from '../../services/firestoreSync';
 import { compressAndUploadGalleryImage } from '../../utils/imageUpload';
 import { toast } from '../../services/toast';
@@ -148,7 +149,17 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
   };
 
   useEffect(() => {
+    let mounted = true;
     loadState();
+    const unsub = onAuthStateChanged(auth, (user) => {
+      if (mounted && user) {
+        loadState();
+      }
+    });
+    return () => {
+      mounted = false;
+      unsub();
+    };
   }, []);
 
   const origin =
@@ -156,7 +167,8 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
       ? window.location.origin
       : 'https://www.official1.online';
 
-  const secretShareUrl = `${origin}/p/${encodeURIComponent(config.secretSlug || 'studio')}`;
+  const normalizedDisplaySlug = extractSlugFromInput(config.secretSlug || '') || 'studio';
+  const secretShareUrl = `${origin}/p/${encodeURIComponent(normalizedDisplaySlug)}`;
 
   const handleCopySecretUrl = () => {
     if (!hasSavedConfig) {
@@ -181,7 +193,11 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
     }
 
     const targetCfg = customOverride || config;
-    const cleanSlug = sanitizeSecretSlug(targetCfg.secretSlug || targetCfg.id);
+    const cleanSlug = extractSlugFromInput(targetCfg.secretSlug || targetCfg.id);
+    if (!cleanSlug || cleanSlug.length < 4) {
+      toast.error('Secret URL Slug কমপক্ষে ৪ অক্ষরের হতে হবে (যেমন: my-fiverr-demos)।');
+      return;
+    }
     if (targetCfg.requirePin && !accessPinInput.trim() && !targetCfg.pinHash) {
       toast.error('PIN Lock চালু করলে একটি Access Code / PIN দিন।');
       return;
@@ -198,7 +214,7 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
         setConfig(res.config);
         setSavedSlug(res.config.secretSlug);
         setHasSavedConfig(true);
-        toast.success('প্রাইভেট পোর্টফোলিও সেটিংস এবং আলাদা হেডার/ফুটার সেভ হয়েছে!');
+        toast.success('প্রাইভেট পোর্টফোলিও লিংক, হেডার ও ফুটার স্থায়ীভাবে সেভ হয়েছে!');
       } else {
         toast.error(res.message || 'সেভ করতে সমস্যা হয়েছে—দয়া করে আবার চেষ্টা করুন।');
       }
@@ -758,13 +774,25 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
                 <input
                   type="text"
                   value={config.secretSlug}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    // If user pastes a full /p/... URL, immediately extract just the slug
+                    const nextSlug =
+                      val.includes('/p/') || /^https?:\/\//i.test(val)
+                        ? extractSlugFromInput(val)
+                        : val.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
                     setConfig((prev) => ({
                       ...prev,
-                      secretSlug: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '-'),
-                    }))
-                  }
-                  placeholder="studio-7x9k2p"
+                      secretSlug: nextSlug,
+                    }));
+                  }}
+                  onBlur={() => {
+                    const clean = extractSlugFromInput(config.secretSlug);
+                    if (clean) {
+                      setConfig((prev) => ({ ...prev, secretSlug: clean }));
+                    }
+                  }}
+                  placeholder="my-fiverr-demos"
                   className="flex-1 px-3.5 py-2.5 text-sm font-mono border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
                 <button
@@ -775,8 +803,11 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
                   Randomize
                 </button>
               </div>
-              <p className="text-[11px] text-slate-500 mt-1">
-                স্ল্যাগ পরিবর্তন করলে পুরোনো লিংক সাথে সাথে কাজ করা বন্ধ করে দেবে (404 দেখাবে)।
+              <p className="text-[11px] text-slate-600 mt-1.5 font-mono break-all">
+                New Link: {secretShareUrl}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                যে কোনো নাম লিখুন (যেমন <span className="font-mono">alif-demos</span>) বা পুরো URL পেস্ট করুন — সেভ করার পর শুধু নতুন লিংকটিই কাজ করবে (আগেরটি 404 দেখাবে)।
               </p>
             </div>
 

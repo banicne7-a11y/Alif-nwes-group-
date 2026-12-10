@@ -15,6 +15,7 @@ import {
   handleFirestoreError,
   OperationType,
   auth,
+  waitForAuthReady,
 } from './firebase';
 import { firestoreSync } from './firestoreSync';
 import { db } from './db';
@@ -52,13 +53,29 @@ function trunc(val: any, max: number): string {
   return String(val ?? '').slice(0, max);
 }
 
-export function sanitizeSecretSlug(raw: string): string {
-  const cleaned = String(raw || '')
+export function extractSlugFromInput(raw: string): string {
+  let str = String(raw || '').trim();
+  const pMatch = str.match(/\/p\/([^/?#]+)/i);
+  if (pMatch && pMatch[1]) {
+    str = pMatch[1];
+  } else if (/^https?:\/\//i.test(str)) {
+    try {
+      const parsed = new URL(str);
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      str = parts[parts.length - 1] || str;
+    } catch {
+      // Keep raw input if URL constructor fails
+    }
+  }
+  return str
     .toLowerCase()
-    .trim()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/(^-+|-+$)/g, '')
     .slice(0, 64);
+}
+
+export function sanitizeSecretSlug(raw: string): string {
+  const cleaned = extractSlugFromInput(raw);
   return cleaned.length >= 4 ? cleaned : generateSecretSlug();
 }
 
@@ -208,9 +225,10 @@ export function getStarterSampleProjects(): Omit<PortfolioProject, 'id' | 'click
 
 export function sanitizePortfolioConfig(cfg: PortfolioConfig): Record<string, any> {
   const cleanId = sanitizeSecretSlug(cfg.secretSlug || cfg.id);
+  const safeBrand = String(cfg.brandName || '').trim() || 'Alif Web Studio';
   return cleanUndefined({
     id: cleanId,
-    brandName: trunc(cfg.brandName || 'Web Studio', 120),
+    brandName: trunc(safeBrand, 120),
     brandSubtitle: trunc(cfg.brandSubtitle || '', 200),
     heroTitle: trunc(cfg.heroTitle || 'Selected Live Website Demos', 220),
     heroDescription: trunc(cfg.heroDescription || '', 800),
@@ -353,6 +371,29 @@ export async function fetchShowcaseConfigBySlug(secretSlug: string): Promise<Por
     return null;
   }
 
+  // Prefer live server REST lookup first so paused/rotated slugs return 404 immediately without stale IndexedDB cache
+  try {
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(
+      firebaseConfig.firestoreDatabaseId || '(default)'
+    )}/documents/portfolio_config/${encodeURIComponent(cleanSlug)}?key=${encodeURIComponent(
+      firebaseConfig.apiKey
+    )}`;
+    const res = await fetch(endpoint, { cache: 'no-store' });
+    if (res.status === 404) return null;
+    if (res.ok) {
+      const json: any = await res.json();
+      if (json?.fields) {
+        const cfg = mapRawConfig(parseFirestoreFields(json.fields), cleanSlug);
+        return cfg.isActive ? cfg : null;
+      }
+      return null;
+    }
+  } catch {
+    // Fall back to Firestore SDK below if offline/network error
+  }
+
   try {
     const snap = await getDoc(doc(firestoreDb, 'portfolio_config', cleanSlug));
     if (snap.exists()) {
@@ -361,33 +402,55 @@ export async function fetchShowcaseConfigBySlug(secretSlug: string): Promise<Por
     }
     return null;
   } catch (err) {
-    // REST fallback for mobile / WebChannel blocks
-    try {
-      const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        firebaseConfig.projectId
-      )}/databases/${encodeURIComponent(
-        firebaseConfig.firestoreDatabaseId || '(default)'
-      )}/documents/portfolio_config/${encodeURIComponent(cleanSlug)}?key=${encodeURIComponent(
-        firebaseConfig.apiKey
-      )}`;
-      const res = await fetch(endpoint);
-      if (res.status === 404) return null;
-      if (res.ok) {
-        const json: any = await res.json();
-        if (json?.fields) {
-          const cfg = mapRawConfig(parseFirestoreFields(json.fields), cleanSlug);
-          return cfg.isActive ? cfg : null;
-        }
-      }
-    } catch {
-      // Ignore fallback error and report via handleFirestoreError if unexpected
-    }
     handleFirestoreError(err, OperationType.GET, `portfolio_config/${cleanSlug}`);
     return null;
   }
 }
 
 export async function fetchPublishedPortfolioProjects(): Promise<PortfolioProject[]> {
+  try {
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(
+      firebaseConfig.firestoreDatabaseId || '(default)'
+    )}/documents:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'portfolio_projects' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+          limit: 60,
+        },
+      }),
+    });
+    if (res.ok) {
+      const rows: any[] = await res.json();
+      const items = rows
+        .filter((r) => r?.document?.fields)
+        .map((r) => {
+          const parts = String(r.document.name || '').split('/');
+          const docId = parts[parts.length - 1] || '';
+          return mapRawProject(parseFirestoreFields(r.document.fields), docId);
+        });
+      items.sort((a, b) => {
+        if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) return b.isFeatured ? 1 : -1;
+        return (a.sortOrder || 999) - (b.sortOrder || 999);
+      });
+      return items;
+    }
+  } catch {
+    // Fall back to Firestore SDK below
+  }
+
   try {
     const q = query(
       collection(firestoreDb, 'portfolio_projects'),
@@ -402,50 +465,72 @@ export async function fetchPublishedPortfolioProjects(): Promise<PortfolioProjec
     });
     return items;
   } catch (err) {
-    // REST runQuery fallback
-    try {
-      const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        firebaseConfig.projectId
-      )}/databases/${encodeURIComponent(
-        firebaseConfig.firestoreDatabaseId || '(default)'
-      )}/documents:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: 'portfolio_projects' }],
-            where: {
-              fieldFilter: {
-                field: { fieldPath: 'status' },
-                op: 'EQUAL',
-                value: { stringValue: 'published' },
-              },
-            },
-            limit: 60,
-          },
-        }),
-      });
-      if (res.ok) {
-        const rows: any[] = await res.json();
-        const items = rows
-          .filter((r) => r?.document?.fields)
-          .map((r) => {
-            const parts = String(r.document.name || '').split('/');
-            const docId = parts[parts.length - 1] || '';
-            return mapRawProject(parseFirestoreFields(r.document.fields), docId);
-          });
-        items.sort((a, b) => {
-          if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) return b.isFeatured ? 1 : -1;
-          return (a.sortOrder || 999) - (b.sortOrder || 999);
-        });
-        return items;
-      }
-    } catch {
-      // Fall through to error logger
-    }
     handleFirestoreError(err, OperationType.LIST, 'portfolio_projects');
     return [];
+  }
+}
+
+async function getAdminAuthHeaders(): Promise<Record<string, string> | null> {
+  if (!auth.currentUser) return null;
+  try {
+    const token = await auth.currentUser.getIdToken();
+    return token ? { Authorization: `Bearer ${token}` } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchCollectionViaAdminRest(
+  collectionName: string,
+  pageSize = 50
+): Promise<Array<{ id: string; fields: Record<string, any> }> | null> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return null;
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(
+    firebaseConfig.firestoreDatabaseId || '(default)'
+  )}/documents/${encodeURIComponent(collectionName)}?pageSize=${pageSize}&key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+  try {
+    const res = await fetch(endpoint, { headers, cache: 'no-store' });
+    if (!res.ok) return null;
+    const json: any = await res.json();
+    const docs = Array.isArray(json?.documents) ? json.documents : [];
+    return docs.map((d: any) => {
+      const parts = String(d.name || '').split('/');
+      const docId = parts[parts.length - 1] || '';
+      return {
+        id: docId,
+        fields: parseFirestoreFields(d.fields),
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function fetchDocViaAdminRest(
+  collectionName: string,
+  docId: string
+): Promise<Record<string, any> | null> {
+  const headers = await getAdminAuthHeaders();
+  if (!headers) return null;
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(
+    firebaseConfig.firestoreDatabaseId || '(default)'
+  )}/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(
+    docId
+  )}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  try {
+    const res = await fetch(endpoint, { headers, cache: 'no-store' });
+    if (!res.ok) return null;
+    const json: any = await res.json();
+    return json?.fields ? parseFirestoreFields(json.fields) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -455,6 +540,9 @@ export async function fetchAdminPortfolioState(): Promise<{
   projects: PortfolioProject[];
 }> {
   if (!auth.currentUser) {
+    await waitForAuthReady(4000);
+  }
+  if (!auth.currentUser) {
     return { config: null, accessPin: '', projects: [] };
   }
 
@@ -462,37 +550,58 @@ export async function fetchAdminPortfolioState(): Promise<{
   let accessPin = '';
   let projects: PortfolioProject[] = [];
 
-  try {
-    const cfgSnap = await getDocs(query(collection(firestoreDb, 'portfolio_config'), limit(10)));
-    if (!cfgSnap.empty) {
-      const docs = cfgSnap.docs.map((d) => mapRawConfig(d.data() as Record<string, any>, d.id));
-      docs.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-      config = docs[0];
+  // Prefer live server state via authenticated REST first so IndexedDB localCache never returns stale old slugs
+  const restConfigs = await fetchCollectionViaAdminRest('portfolio_config', 20);
+  if (restConfigs !== null) {
+    if (restConfigs.length > 0) {
+      const mapped = restConfigs.map((d) => mapRawConfig(d.fields, d.id));
+      mapped.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      config = mapped[0];
     }
-  } catch (err) {
-    console.warn('Portfolio config read skipped:', err);
+  } else {
+    try {
+      const cfgSnap = await getDocs(query(collection(firestoreDb, 'portfolio_config'), limit(20)));
+      if (!cfgSnap.empty) {
+        const docs = cfgSnap.docs.map((d) => mapRawConfig(d.data() as Record<string, any>, d.id));
+        docs.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        config = docs[0];
+      }
+    } catch (err) {
+      console.warn('Portfolio config read skipped:', err);
+    }
   }
 
-  try {
-    const secSnap = await getDoc(doc(firestoreDb, 'portfolio_secrets', 'showcase'));
-    if (secSnap.exists()) {
-      accessPin = String((secSnap.data() as any)?.accessPin || '');
+  const restSecret = await fetchDocViaAdminRest('portfolio_secrets', 'showcase');
+  if (restSecret) {
+    accessPin = String(restSecret.accessPin || '');
+  } else {
+    try {
+      const secSnap = await getDoc(doc(firestoreDb, 'portfolio_secrets', 'showcase'));
+      if (secSnap.exists()) {
+        accessPin = String((secSnap.data() as any)?.accessPin || '');
+      }
+    } catch (err) {
+      console.warn('Portfolio secret read skipped:', err);
     }
-  } catch (err) {
-    console.warn('Portfolio secret read skipped:', err);
   }
 
-  try {
-    const projSnap = await getDocs(query(collection(firestoreDb, 'portfolio_projects'), limit(100)));
-    projects = projSnap.docs.map((d) => mapRawProject(d.data() as Record<string, any>, d.id));
-    projects.sort((a, b) => {
-      if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) return b.isFeatured ? 1 : -1;
-      if ((a.sortOrder || 0) !== (b.sortOrder || 0)) return (a.sortOrder || 0) - (b.sortOrder || 0);
-      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'portfolio_projects');
+  const restProjects = await fetchCollectionViaAdminRest('portfolio_projects', 100);
+  if (restProjects !== null) {
+    projects = restProjects.map((d) => mapRawProject(d.fields, d.id));
+  } else {
+    try {
+      const projSnap = await getDocs(query(collection(firestoreDb, 'portfolio_projects'), limit(100)));
+      projects = projSnap.docs.map((d) => mapRawProject(d.data() as Record<string, any>, d.id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'portfolio_projects');
+    }
   }
+
+  projects.sort((a, b) => {
+    if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) return b.isFeatured ? 1 : -1;
+    if ((a.sortOrder || 0) !== (b.sortOrder || 0)) return (a.sortOrder || 0) - (b.sortOrder || 0);
+    return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+  });
 
   return { config, accessPin, projects };
 }
@@ -515,6 +624,7 @@ export async function savePortfolioConfigAsync(
     ...config,
     id: cleanSlug,
     secretSlug: cleanSlug,
+    brandName: String(config.brandName || '').trim() || 'Alif Web Studio',
     pinHash,
     updatedAt: now,
   };
@@ -534,9 +644,33 @@ export async function savePortfolioConfigAsync(
     });
   }
 
-  // If slug changed, remove the old secret document so the previous link stops working immediately
+  // Delete previousSlug AND any older stale docs in portfolio_config so only cleanSlug remains active
+  const idsToDelete = new Set<string>();
   if (previousSlug && previousSlug !== cleanSlug) {
-    await firestoreSync.deleteRemoteDocDetailed('portfolio_config', previousSlug).catch(() => {});
+    idsToDelete.add(previousSlug);
+  }
+  const liveConfigs = await fetchCollectionViaAdminRest('portfolio_config', 20);
+  if (liveConfigs) {
+    for (const item of liveConfigs) {
+      if (item.id && item.id !== cleanSlug) {
+        idsToDelete.add(item.id);
+      }
+    }
+  } else {
+    try {
+      const cfgSnap = await getDocs(query(collection(firestoreDb, 'portfolio_config'), limit(20)));
+      for (const d of cfgSnap.docs) {
+        if (d.id && d.id !== cleanSlug) {
+          idsToDelete.add(d.id);
+        }
+      }
+    } catch {
+      // Ignore cleanup list error
+    }
+  }
+
+  for (const oldId of idsToDelete) {
+    await firestoreSync.deleteRemoteDocDetailed('portfolio_config', oldId).catch(() => {});
   }
 
   return { ok: true, config: normalized };
