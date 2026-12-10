@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Briefcase,
   Check,
   Copy,
@@ -91,6 +92,8 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
   onOpenPublicPortfolio,
 }) => {
   const [loading, setLoading] = useState(true);
+  const [authMissing, setAuthMissing] = useState(false);
+  const [lastError, setLastError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'demos' | 'settings'>('demos');
   const [savedSlug, setSavedSlug] = useState<string>('');
   const [hasSavedConfig, setHasSavedConfig] = useState(false);
@@ -126,11 +129,14 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
   const [showMediaPicker, setShowMediaPicker] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastAuthUidRef = useRef<string | null>(auth.currentUser?.uid ?? null);
 
   const loadState = async () => {
     setLoading(true);
     try {
       const state = await fetchAdminPortfolioState();
+      setAuthMissing(Boolean(state.authMissing));
+      setLastError(state.error || null);
       if (state.config) {
         setConfig(state.config);
         setSavedSlug(state.config.secretSlug);
@@ -152,7 +158,9 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
     let mounted = true;
     loadState();
     const unsub = onAuthStateChanged(auth, (user) => {
-      if (mounted && user) {
+      const nextUid = user?.uid ?? null;
+      if (mounted && nextUid !== lastAuthUidRef.current) {
+        lastAuthUidRef.current = nextUid;
         loadState();
       }
     });
@@ -168,11 +176,14 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
       : 'https://www.official1.online';
 
   const normalizedDisplaySlug = extractSlugFromInput(config.secretSlug || '') || 'studio';
+  const normalizedCurrentSlug = extractSlugFromInput(config.secretSlug || '');
+  const isSlugDirty =
+    hasSavedConfig && Boolean(normalizedCurrentSlug) && normalizedCurrentSlug !== savedSlug;
   const secretShareUrl = `${origin}/p/${encodeURIComponent(normalizedDisplaySlug)}`;
 
   const handleCopySecretUrl = () => {
-    if (!hasSavedConfig) {
-      toast.info('প্রথমে "Save & Activate Link" বাটনে ক্লিক করে লিংকটি সেভ করুন।');
+    if (!hasSavedConfig || isSlugDirty) {
+      toast.info('নতুন লিংকটি চালু করতে প্রথমে "Save & Activate Link" বাটনে ক্লিক করে সেভ করুন।');
       return;
     }
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -183,27 +194,38 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
     }
   };
 
-  const handleSaveConfig = async (e?: React.FormEvent, customOverride?: PortfolioConfig) => {
+  const handleSaveConfig = async (
+    e?: React.FormEvent,
+    customOverride?: PortfolioConfig
+  ): Promise<string | null> => {
     if (e) e.preventDefault();
-    if (savingConfig) return;
+    if (savingConfig) return null;
     if (!isFirebaseAdminUser()) {
-      toast.error('লাইভ সার্ভারে সেভ করতে আগে Google দিয়ে Sign In করুন।');
+      const msg = 'লাইভ সার্ভারে সেভ করতে আগে Google দিয়ে Sign In করুন।';
+      setAuthMissing(true);
+      setLastError(msg);
+      toast.error(msg);
       window.dispatchEvent(new CustomEvent('app:firebase-auth-required'));
-      return;
+      return null;
     }
 
     const targetCfg = customOverride || config;
     const cleanSlug = extractSlugFromInput(targetCfg.secretSlug || targetCfg.id);
     if (!cleanSlug || cleanSlug.length < 4) {
-      toast.error('Secret URL Slug কমপক্ষে ৪ অক্ষরের হতে হবে (যেমন: my-fiverr-demos)।');
-      return;
+      const msg = 'Secret URL Slug কমপক্ষে ৪ অক্ষরের হতে হবে (যেমন: my-fiverr-demos)।';
+      setLastError(msg);
+      toast.error(msg);
+      return null;
     }
     if (targetCfg.requirePin && !accessPinInput.trim() && !targetCfg.pinHash) {
-      toast.error('PIN Lock চালু করলে একটি Access Code / PIN দিন।');
-      return;
+      const msg = 'PIN Lock চালু করলে একটি Access Code / PIN দিন।';
+      setLastError(msg);
+      toast.error(msg);
+      return null;
     }
 
     setSavingConfig(true);
+    setLastError(null);
     try {
       const res = await savePortfolioConfigAsync(
         { ...targetCfg, secretSlug: cleanSlug, id: cleanSlug },
@@ -214,13 +236,30 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
         setConfig(res.config);
         setSavedSlug(res.config.secretSlug);
         setHasSavedConfig(true);
+        setAuthMissing(false);
+        setLastError(null);
         toast.success('প্রাইভেট পোর্টফোলিও লিংক, হেডার ও ফুটার স্থায়ীভাবে সেভ হয়েছে!');
+        return res.config.secretSlug;
       } else {
-        toast.error(res.message || 'সেভ করতে সমস্যা হয়েছে—দয়া করে আবার চেষ্টা করুন।');
+        const msg = res.message || 'সেভ করতে সমস্যা হয়েছে—দয়া করে আবার চেষ্টা করুন।';
+        setLastError(msg);
+        toast.error(msg);
+        return null;
       }
     } finally {
       setSavingConfig(false);
     }
+  };
+
+  const handleOpenPrivatePage = async () => {
+    if (!hasSavedConfig || isSlugDirty) {
+      const saved = await handleSaveConfig();
+      if (saved) {
+        onOpenPublicPortfolio(saved);
+      }
+      return;
+    }
+    onOpenPublicPortfolio(savedSlug || normalizedDisplaySlug);
   };
 
   const handleRotateSlug = () => {
@@ -238,6 +277,7 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
     }
 
     setSeedingSamples(true);
+    setLastError(null);
     try {
       // Ensure showcase config is active as well if never saved yet
       if (!hasSavedConfig) {
@@ -246,6 +286,8 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
           setConfig(cfgRes.config);
           setSavedSlug(cfgRes.config.secretSlug);
           setHasSavedConfig(true);
+        } else if (cfgRes.message) {
+          setLastError(cfgRes.message);
         }
       }
 
@@ -254,6 +296,7 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
         projects.map((p) => p.builtInTemplate).filter(Boolean)
       );
       let addedCount = 0;
+      let firstFailureMsg: string | undefined;
 
       for (const sample of samples) {
         if (sample.builtInTemplate && existingTemplates.has(sample.builtInTemplate)) {
@@ -262,12 +305,17 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
         const res = await savePortfolioProjectAsync(sample);
         if (res.ok) {
           addedCount += 1;
+        } else if (!firstFailureMsg && res.message) {
+          firstFailureMsg = res.message;
         }
       }
 
       await loadState();
       if (addedCount > 0) {
         toast.success(`✅ ${addedCount}টি ইন্টার‍্যাক্টিভ ডেমো ওয়েবসাইট যুক্ত হয়েছে!`);
+      } else if (firstFailureMsg) {
+        setLastError(firstFailureMsg);
+        toast.error(firstFailureMsg);
       } else {
         toast.info('সবগুলো রেডি-মেড ইন্টার‍্যাক্টিভ ডেমো আগে থেকেই যুক্ত আছে।');
       }
@@ -410,11 +458,14 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
 
       if (res.ok) {
         toast.success(editingId ? 'ডেমো আপডেট হয়েছে!' : 'নতুন ডেমো ওয়েবসাইট যুক্ত হয়েছে!');
+        setLastError(null);
         setIsModalOpen(false);
         resetProjectForm();
         await loadState();
       } else {
-        toast.error(res.message || 'সেভ করতে সমস্যা হয়েছে—আবার চেষ্টা করুন।');
+        const msg = res.message || 'সেভ করতে সমস্যা হয়েছে—আবার চেষ্টা করুন।';
+        setLastError(msg);
+        toast.error(msg);
       }
     } finally {
       setSavingProject(false);
@@ -425,10 +476,13 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
     const res = await deletePortfolioProjectAsync(id);
     if (res.ok) {
       toast.success('ডেমোটি ডিলিট করা হয়েছে।');
+      setLastError(null);
       setConfirmDeleteId(null);
       setProjects((prev) => prev.filter((p) => p.id !== id));
     } else {
-      toast.error(res.message || 'ডিলিট করা যায়নি।');
+      const msg = res.message || 'ডিলিট করা যায়নি।';
+      setLastError(msg);
+      toast.error(msg);
     }
   };
 
@@ -444,6 +498,57 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
 
   return (
     <div className="space-y-6 pb-10">
+      {/* Auth Missing Alert */}
+      {authMissing && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 md:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-bold text-amber-950">
+                Google Cloud অ্যাডমিন সেশন সংযুক্ত নেই
+              </p>
+              <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
+                Incognito বা নতুন ব্রাউজারে সেভ করা লিংক ও ডেমো লোড/সেভ করতে আগে আপনার অ্যাডমিন Google অ্যাকাউন্ট দিয়ে Sign In করুন।
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('app:firebase-auth-required'))}
+              className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
+            >
+              Sign in with Google
+            </button>
+            <button
+              type="button"
+              onClick={() => loadState()}
+              className="px-3 py-2 rounded-xl bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Persistent Error Banner */}
+      {lastError && (
+        <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <p className="text-xs font-semibold text-red-900 leading-relaxed">{lastError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLastError(null)}
+            className="p-1 rounded-lg text-red-600 hover:bg-red-100 cursor-pointer"
+            aria-label="Dismiss error"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Top Banner: Secret Share Link & Quick Actions */}
       <div className="bg-white border border-slate-200 rounded-2xl p-5 md:p-6 shadow-xs space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -458,14 +563,20 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
                 </h1>
                 <span
                   className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                    !hasSavedConfig
+                    !hasSavedConfig || isSlugDirty
                       ? 'bg-amber-100 text-amber-800'
                       : config.isActive
                       ? 'bg-emerald-100 text-emerald-800'
                       : 'bg-slate-200 text-slate-700'
                   }`}
                 >
-                  {!hasSavedConfig ? 'Draft (Not Saved Yet)' : config.isActive ? 'Private Link Active' : 'Paused (404)'}
+                  {!hasSavedConfig
+                    ? 'Draft (Not Saved Yet)'
+                    : isSlugDirty
+                    ? 'Unsaved Link Change'
+                    : config.isActive
+                    ? 'Private Link Active'
+                    : 'Paused (404)'}
                 </span>
               </div>
               <p className="text-xs md:text-sm text-slate-600 mt-1 leading-relaxed">
@@ -487,14 +598,9 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
 
             <button
               type="button"
-              onClick={() => {
-                if (!hasSavedConfig) {
-                  toast.info('প্রথমে "Save & Activate Link" চাপুন, তারপর প্রিভিউ ওপেন করুন।');
-                  return;
-                }
-                onOpenPublicPortfolio(config.secretSlug);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              onClick={handleOpenPrivatePage}
+              disabled={savingConfig}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>Open Private Page</span>
@@ -515,6 +621,17 @@ export const DemoPortfolioManagerView: React.FC<DemoPortfolioManagerViewProps> =
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {(isSlugDirty || !hasSavedConfig) && (
+              <button
+                type="button"
+                onClick={() => handleSaveConfig()}
+                disabled={savingConfig}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{hasSavedConfig ? 'Save Slug' : 'Activate Link'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleCopySecretUrl}

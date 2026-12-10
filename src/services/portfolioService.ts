@@ -17,7 +17,7 @@ import {
   auth,
   waitForAuthReady,
 } from './firebase';
-import { firestoreSync } from './firestoreSync';
+import { firestoreSync, isFirebaseAdminUser } from './firestoreSync';
 import { db } from './db';
 import { PortfolioConfig, PortfolioProject, PortfolioTemplateKey } from '../types';
 
@@ -470,10 +470,10 @@ export async function fetchPublishedPortfolioProjects(): Promise<PortfolioProjec
   }
 }
 
-async function getAdminAuthHeaders(): Promise<Record<string, string> | null> {
+async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string> | null> {
   if (!auth.currentUser) return null;
   try {
-    const token = await auth.currentUser.getIdToken();
+    const token = await auth.currentUser.getIdToken(forceRefresh);
     return token ? { Authorization: `Bearer ${token}` } : null;
   } catch {
     return null;
@@ -484,7 +484,7 @@ async function fetchCollectionViaAdminRest(
   collectionName: string,
   pageSize = 50
 ): Promise<Array<{ id: string; fields: Record<string, any> }> | null> {
-  const headers = await getAdminAuthHeaders();
+  let headers = await getAdminAuthHeaders(false);
   if (!headers) return null;
   const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     firebaseConfig.projectId
@@ -494,7 +494,14 @@ async function fetchCollectionViaAdminRest(
     firebaseConfig.apiKey
   )}`;
   try {
-    const res = await fetch(endpoint, { headers, cache: 'no-store' });
+    let res = await fetch(endpoint, { headers, cache: 'no-store' });
+    if (res.status === 401) {
+      const refreshed = await getAdminAuthHeaders(true);
+      if (refreshed) {
+        headers = refreshed;
+        res = await fetch(endpoint, { headers, cache: 'no-store' });
+      }
+    }
     if (!res.ok) return null;
     const json: any = await res.json();
     const docs = Array.isArray(json?.documents) ? json.documents : [];
@@ -515,7 +522,7 @@ async function fetchDocViaAdminRest(
   collectionName: string,
   docId: string
 ): Promise<Record<string, any> | null> {
-  const headers = await getAdminAuthHeaders();
+  let headers = await getAdminAuthHeaders(false);
   if (!headers) return null;
   const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     firebaseConfig.projectId
@@ -525,7 +532,14 @@ async function fetchDocViaAdminRest(
     docId
   )}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
   try {
-    const res = await fetch(endpoint, { headers, cache: 'no-store' });
+    let res = await fetch(endpoint, { headers, cache: 'no-store' });
+    if (res.status === 401) {
+      const refreshed = await getAdminAuthHeaders(true);
+      if (refreshed) {
+        headers = refreshed;
+        res = await fetch(endpoint, { headers, cache: 'no-store' });
+      }
+    }
     if (!res.ok) return null;
     const json: any = await res.json();
     return json?.fields ? parseFirestoreFields(json.fields) : null;
@@ -538,17 +552,25 @@ export async function fetchAdminPortfolioState(): Promise<{
   config: PortfolioConfig | null;
   accessPin: string;
   projects: PortfolioProject[];
+  authMissing: boolean;
+  error?: string;
 }> {
   if (!auth.currentUser) {
     await waitForAuthReady(4000);
   }
-  if (!auth.currentUser) {
-    return { config: null, accessPin: '', projects: [] };
+  if (!auth.currentUser || !isFirebaseAdminUser()) {
+    return {
+      config: null,
+      accessPin: '',
+      projects: [],
+      authMissing: true,
+    };
   }
 
   let config: PortfolioConfig | null = null;
   let accessPin = '';
   let projects: PortfolioProject[] = [];
+  let loadError: string | undefined;
 
   // Prefer live server state via authenticated REST first so IndexedDB localCache never returns stale old slugs
   const restConfigs = await fetchCollectionViaAdminRest('portfolio_config', 20);
@@ -566,8 +588,9 @@ export async function fetchAdminPortfolioState(): Promise<{
         docs.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
         config = docs[0];
       }
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Portfolio config read skipped:', err);
+      loadError = err?.message || 'ক্লাউড থেকে পোর্টফোলিও সেটিংস পড়া যায়নি।';
     }
   }
 
@@ -592,8 +615,11 @@ export async function fetchAdminPortfolioState(): Promise<{
     try {
       const projSnap = await getDocs(query(collection(firestoreDb, 'portfolio_projects'), limit(100)));
       projects = projSnap.docs.map((d) => mapRawProject(d.data() as Record<string, any>, d.id));
-    } catch (err) {
+    } catch (err: any) {
       handleFirestoreError(err, OperationType.LIST, 'portfolio_projects');
+      if (!loadError) {
+        loadError = err?.message || 'ক্লাউড থেকে ডেমো প্রজেক্ট তালিকা পড়া যায়নি।';
+      }
     }
   }
 
@@ -603,7 +629,7 @@ export async function fetchAdminPortfolioState(): Promise<{
     return (b.updatedAt || '').localeCompare(a.updatedAt || '');
   });
 
-  return { config, accessPin, projects };
+  return { config, accessPin, projects, authMissing: false, error: loadError };
 }
 
 export async function savePortfolioConfigAsync(
