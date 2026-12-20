@@ -89,6 +89,10 @@ async function fetchPublicSiteSettingsFields(): Promise<Record<string, any> | un
   const apiKey = firebaseConfig.apiKey;
   const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/config/site_settings?key=${encodeURIComponent(apiKey)}`;
   const res = await fetch(endpoint);
+  if (res.status === 429) {
+    sitemapQuotaBlockedUntil = Date.now() + SITEMAP_QUOTA_BACKOFF_MS;
+    return undefined;
+  }
   if (!res.ok) return undefined;
   const docData: any = await res.json();
   return docData?.fields;
@@ -104,7 +108,9 @@ type SitemapDataPayload = {
   siteName: string;
 };
 
-const SITEMAP_CACHE_TTL_MS = 10 * 60 * 1000;
+const SITEMAP_CACHE_TTL_MS = 60 * 60 * 1000;
+const SITEMAP_QUOTA_BACKOFF_MS = 10 * 60 * 1000;
+let sitemapQuotaBlockedUntil = 0;
 const cachedSitemapByBase = new Map<string, { expiresAt: number; data: SitemapDataPayload }>();
 
 function normalizeCanonicalBaseUrl(baseUrl: string): string {
@@ -120,6 +126,10 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
   if (cached && now < cached.expiresAt) {
     return cached.data;
   }
+  if (now < sitemapQuotaBlockedUntil) {
+    if (cached) return cached.data;
+    throw new Error('Sitemap quota backoff active (429)');
+  }
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -133,32 +143,21 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
     [postFields, catFields, pageFields, affiliateFields, settingsFields] = await Promise.all([
       runFirestoreQuery({
         from: [{ collectionId: 'posts' }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'status' },
-            op: 'EQUAL',
-            value: { stringValue: 'published' },
-          },
+        select: {
+          fields: [
+            { fieldPath: 'id' },
+            { fieldPath: 'slug' },
+            { fieldPath: 'title' },
+            { fieldPath: 'category' },
+            { fieldPath: 'categories' },
+            { fieldPath: 'targetCountry' },
+            { fieldPath: 'featuredImage' },
+            { fieldPath: 'publishedAt' },
+            { fieldPath: 'createdAt' },
+            { fieldPath: 'updatedAt' },
+            { fieldPath: 'seo' },
+          ],
         },
-        limit: 500,
-      }),
-      runFirestoreQuery({
-        from: [{ collectionId: 'categories' }],
-        limit: 100,
-      }).catch(() => []),
-      runFirestoreQuery({
-        from: [{ collectionId: 'pages' }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'status' },
-            op: 'EQUAL',
-            value: { stringValue: 'published' },
-          },
-        },
-        limit: 100,
-      }).catch(() => []),
-      runFirestoreQuery({
-        from: [{ collectionId: 'affiliate_products' }],
         where: {
           fieldFilter: {
             field: { fieldPath: 'status' },
@@ -167,12 +166,53 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
           },
         },
         limit: 200,
+      }),
+      runFirestoreQuery({
+        from: [{ collectionId: 'categories' }],
+        limit: 50,
+      }).catch(() => []),
+      runFirestoreQuery({
+        from: [{ collectionId: 'pages' }],
+        select: {
+          fields: [{ fieldPath: 'id' }, { fieldPath: 'slug' }, { fieldPath: 'updatedAt' }],
+        },
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'published' },
+          },
+        },
+        limit: 50,
+      }).catch(() => []),
+      runFirestoreQuery({
+        from: [{ collectionId: 'affiliate_products' }],
+        select: {
+          fields: [
+            { fieldPath: 'id' },
+            { fieldPath: 'title' },
+            { fieldPath: 'imageUrl' },
+            { fieldPath: 'updatedAt' },
+            { fieldPath: 'createdAt' },
+          ],
+        },
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'published' },
+          },
+        },
+        limit: 100,
       }).catch(() => []),
       fetchPublicSiteSettingsFields().catch(() => undefined),
     ]);
-  } catch (err) {
+  } catch (err: any) {
+    if (String(err?.message || '').includes('429')) {
+      sitemapQuotaBlockedUntil = now + SITEMAP_QUOTA_BACKOFF_MS;
+    }
     if (cached) {
-      cached.expiresAt = now + 5 * 60 * 1000;
+      cached.expiresAt = now + SITEMAP_QUOTA_BACKOFF_MS;
       return cached.data;
     }
     throw err;

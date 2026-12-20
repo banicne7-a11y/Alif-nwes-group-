@@ -408,7 +408,7 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
     : undefined;
 
   useEffect(() => {
-    if (activeProduct) {
+    if (activeProduct || (!selectedProductSlug && publishedProducts.length > 0)) {
       setRestChecked(true);
       setSyncTimedOut(true);
       return;
@@ -417,6 +417,19 @@ export const AffiliateStoreView: React.FC<AffiliateStoreViewProps> = ({
     let cancelled = false;
     setRestChecked(false);
     setSyncTimedOut(false);
+
+    let quotaBlocked = false;
+    try {
+      const until = Number(window.localStorage.getItem('alif_fb_quota_backoff_until') || 0);
+      quotaBlocked = Number.isFinite(until) && Date.now() < until;
+    } catch {
+      quotaBlocked = false;
+    }
+    if (quotaBlocked) {
+      setRestChecked(true);
+      setSyncTimedOut(true);
+      return;
+    }
 
     fetchPublishedAffiliatesViaRest().then((fetched) => {
       if (cancelled) return;

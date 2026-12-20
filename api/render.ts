@@ -167,10 +167,10 @@ export default async function handler(req: any, res: any) {
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     if (type === 'home') {
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'public, s-maxage=900, stale-while-revalidate=86400');
       res.setHeader('Vary', 'x-vercel-ip-country, user-agent');
     } else {
-      res.setHeader('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=3600');
+      res.setHeader('Cache-Control', 'public, s-maxage=1800, stale-while-revalidate=86400');
     }
     res.statusCode = 200;
     res.end(rendered);

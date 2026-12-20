@@ -463,6 +463,10 @@ const DEFAULT_SITE_CONFIG: SiteSeoConfig = {
   seoRedirects: [],
 };
 let cachedSiteConfig: { expiresAt: number; value: SiteSeoConfig } | null = null;
+let ssrQuotaBlockedUntil = 0;
+const SSR_CACHE_TTL_MS = 30 * 60 * 1000;
+const SSR_QUOTA_BACKOFF_MS = 5 * 60 * 1000;
+
 const entityCache = new Map<string, { expiresAt: number; entity: SeoEntity | null }>();
 type CountryPostSummary = {
   title: string;
@@ -473,8 +477,25 @@ type CountryPostSummary = {
   hydrateRecord: Record<string, any>;
 };
 const countryPostsCache = new Map<string, { expiresAt: number; items: CountryPostSummary[] }>();
+const categoryPostsCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    data: {
+      name: string;
+      slug: string;
+      metaTitle: string;
+      metaDescription: string;
+      posts: CountryPostSummary[];
+    };
+  }
+>();
+let cachedAffiliates: { expiresAt: number; items: any[] } | null = null;
 
 async function queryFirestore(structuredQuery: Record<string, any>): Promise<Array<Record<string, any>>> {
+  if (Date.now() < ssrQuotaBlockedUntil) {
+    throw new Error('Firestore quota backoff active');
+  }
   const projectId = firebaseConfig.projectId;
   const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
   const apiKey = firebaseConfig.apiKey;
@@ -486,6 +507,10 @@ async function queryFirestore(structuredQuery: Record<string, any>): Promise<Arr
     body: JSON.stringify({ structuredQuery }),
   });
 
+  if (res.status === 429) {
+    ssrQuotaBlockedUntil = Date.now() + SSR_QUOTA_BACKOFF_MS;
+    throw new Error('Firestore runQuery quota exceeded (429)');
+  }
   if (!res.ok) {
     throw new Error(`Firestore runQuery failed (${res.status})`);
   }
@@ -500,6 +525,9 @@ async function fetchSiteConfig(): Promise<SiteSeoConfig> {
   if (cachedSiteConfig && now < cachedSiteConfig.expiresAt) {
     return cachedSiteConfig.value;
   }
+  if (now < ssrQuotaBlockedUntil) {
+    return cachedSiteConfig?.value || DEFAULT_SITE_CONFIG;
+  }
 
   const projectId = firebaseConfig.projectId;
   const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
@@ -508,8 +536,16 @@ async function fetchSiteConfig(): Promise<SiteSeoConfig> {
 
   try {
     const res = await fetch(endpoint);
-    if (!res.ok) {
+    if (res.status === 429) {
+      ssrQuotaBlockedUntil = now + SSR_QUOTA_BACKOFF_MS;
       return cachedSiteConfig?.value || DEFAULT_SITE_CONFIG;
+    }
+    if (!res.ok) {
+      cachedSiteConfig = {
+        expiresAt: now + SSR_QUOTA_BACKOFF_MS,
+        value: cachedSiteConfig?.value || DEFAULT_SITE_CONFIG,
+      };
+      return cachedSiteConfig.value;
     }
     const docData: any = await res.json();
     const fields = docData?.fields;
@@ -552,7 +588,7 @@ async function fetchSiteConfig(): Promise<SiteSeoConfig> {
       noindexSearchResults: readBool(rankFields, 'noindexSearchResults', true),
       seoRedirects: rawRedirects,
     };
-    cachedSiteConfig = { expiresAt: now + 5 * 60 * 1000, value: cfg };
+    cachedSiteConfig = { expiresAt: now + SSR_CACHE_TTL_MS, value: cfg };
     return cfg;
   } catch {
     return cachedSiteConfig?.value || DEFAULT_SITE_CONFIG;
@@ -711,7 +747,7 @@ async function fetchEntityBySlug(kind: 'article' | 'page', slug: string): Promis
     const oldestKey = entityCache.keys().next().value;
     if (oldestKey) entityCache.delete(oldestKey);
   }
-  entityCache.set(cacheKey, { expiresAt: now + 5 * 60 * 1000, entity });
+  entityCache.set(cacheKey, { expiresAt: now + SSR_CACHE_TTL_MS, entity });
   return entity;
 }
 
@@ -858,7 +894,7 @@ async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]>
           value: { stringValue: 'published' },
         },
       },
-      limit: 60,
+      limit: 40,
     });
   } catch {
     return cached?.items || [];
@@ -884,7 +920,7 @@ async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]>
       return p.targetCountry === country;
     })
     .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
-    .slice(0, 40)
+    .slice(0, 30)
     .map(({ title, slug, excerpt, targetCountry, featuredImage, hydrateRecord }) => ({
       title,
       slug,
@@ -894,7 +930,7 @@ async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]>
       hydrateRecord,
     }));
 
-  countryPostsCache.set(country, { expiresAt: now + 10 * 60 * 1000, items });
+  countryPostsCache.set(country, { expiresAt: now + SSR_CACHE_TTL_MS, items });
   return items;
 }
 
@@ -914,6 +950,12 @@ async function fetchCategoryPostsAndMeta(categorySlug: string): Promise<{
   posts: CountryPostSummary[];
 }> {
   const cleanSlug = slugifyCategoryToken(categorySlug) || 'news';
+  const now = Date.now();
+  const cachedCat = categoryPostsCache.get(cleanSlug);
+  if (cachedCat && now < cachedCat.expiresAt) {
+    return cachedCat.data;
+  }
+
   let catName = cleanSlug
     .split('-')
     .filter(Boolean)
@@ -926,7 +968,7 @@ async function fetchCategoryPostsAndMeta(categorySlug: string): Promise<{
     const [catDocs, postDocs] = await Promise.all([
       queryFirestore({
         from: [{ collectionId: 'categories' }],
-        limit: 100,
+        limit: 40,
       }).catch(() => []),
       queryFirestore({
         from: [{ collectionId: 'posts' }],
@@ -937,7 +979,7 @@ async function fetchCategoryPostsAndMeta(categorySlug: string): Promise<{
             value: { stringValue: 'published' },
           },
         },
-        limit: 100,
+        limit: 40,
       }).catch(() => []),
     ]);
 
@@ -978,7 +1020,7 @@ async function fetchCategoryPostsAndMeta(categorySlug: string): Promise<{
         );
       })
       .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
-      .slice(0, 40)
+      .slice(0, 30)
       .map(({ title, slug, excerpt, targetCountry, featuredImage, hydrateRecord }) => ({
         title,
         slug,
@@ -988,21 +1030,32 @@ async function fetchCategoryPostsAndMeta(categorySlug: string): Promise<{
         hydrateRecord,
       }));
 
-    return {
+    const result = {
       name: catName,
       slug: cleanSlug,
       metaTitle,
       metaDescription,
       posts,
     };
+    if (categoryPostsCache.size > 50) {
+      const oldest = categoryPostsCache.keys().next().value;
+      if (oldest) categoryPostsCache.delete(oldest);
+    }
+    categoryPostsCache.set(cleanSlug, {
+      expiresAt: now + SSR_CACHE_TTL_MS,
+      data: result,
+    });
+    return result;
   } catch {
-    return {
-      name: catName,
-      slug: cleanSlug,
-      metaTitle,
-      metaDescription,
-      posts: [],
-    };
+    return (
+      cachedCat?.data || {
+        name: catName,
+        slug: cleanSlug,
+        metaTitle,
+        metaDescription,
+        posts: [],
+      }
+    );
   }
 }
 
@@ -1029,6 +1082,10 @@ async function fetchPublishedAffiliateProducts(): Promise<
     updatedAt: string;
   }>
 > {
+  const now = Date.now();
+  if (cachedAffiliates && now < cachedAffiliates.expiresAt) {
+    return cachedAffiliates.items;
+  }
   try {
     const docs = await queryFirestore({
       from: [{ collectionId: 'affiliate_products' }],
@@ -1039,9 +1096,9 @@ async function fetchPublishedAffiliateProducts(): Promise<
           value: { stringValue: 'published' },
         },
       },
-      limit: 60,
+      limit: 40,
     });
-    return docs
+    const items = docs
       .map((f) => {
         const ratingVal = readNum(f, 'rating');
         const reviewVal = readNum(f, 'reviewCount');
@@ -1068,8 +1125,10 @@ async function fetchPublishedAffiliateProducts(): Promise<
         };
       })
       .filter((x) => Boolean(x.title && x.amazonUrl));
+    cachedAffiliates = { expiresAt: now + SSR_CACHE_TTL_MS, items };
+    return items;
   } catch {
-    return [];
+    return cachedAffiliates?.items || [];
   }
 }
 

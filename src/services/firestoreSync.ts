@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -585,13 +586,208 @@ class FirestoreSyncService {
     }
   }
 
-  private attachPublicListeners(isAdmin: boolean) {
+  private static readonly PUBLIC_SYNC_TS_KEY = 'alif_pub_fb_sync_ts';
+  private static readonly QUOTA_BACKOFF_KEY = 'alif_fb_quota_backoff_until';
+  private static readonly PUBLIC_SYNC_INTERVAL_MS = 15 * 60 * 1000;
+  private static readonly QUOTA_BACKOFF_MS = 10 * 60 * 1000;
+
+  private isQuotaBackoffActive(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+      const raw = Number(window.localStorage.getItem(FirestoreSyncService.QUOTA_BACKOFF_KEY) || 0);
+      return Number.isFinite(raw) && Date.now() < raw;
+    } catch {
+      return false;
+    }
+  }
+
+  private recordQuotaBackoffIfNeeded(error: unknown): void {
+    const rawMsg = error instanceof Error ? error.message : String(error || '');
+    const rawCode = String((error as any)?.code || '').toLowerCase();
+    if (rawCode.includes('resource-exhausted') || /quota|resource_exhausted|429/i.test(rawMsg)) {
+      try {
+        window.localStorage.setItem(
+          FirestoreSyncService.QUOTA_BACKOFF_KEY,
+          String(Date.now() + FirestoreSyncService.QUOTA_BACKOFF_MS)
+        );
+      } catch {
+        // Ignore storage error
+      }
+    }
+  }
+
+  private shouldRunPublicFetch(): boolean {
+    if (typeof window === 'undefined') return false;
+    if (this.isQuotaBackoffActive()) return false;
+    try {
+      const last = Number(window.localStorage.getItem(FirestoreSyncService.PUBLIC_SYNC_TS_KEY) || 0);
+      if (Number.isFinite(last) && Date.now() - last < FirestoreSyncService.PUBLIC_SYNC_INTERVAL_MS) {
+        return false;
+      }
+    } catch {
+      return true;
+    }
+    return true;
+  }
+
+  private markPublicFetchComplete(): void {
+    try {
+      window.localStorage.setItem(FirestoreSyncService.PUBLIC_SYNC_TS_KEY, String(Date.now()));
+    } catch {
+      // Ignore storage error
+    }
+  }
+
+  private mapPostDocs(docs: any[]): Post[] {
+    const list: Post[] = docs.map((d) => {
+      const raw = d.data() as any;
+      return {
+        ...raw,
+        id: raw.id || d.id,
+        category: raw.category || (Array.isArray(raw.categories) && raw.categories[0]) || 'General',
+        categories:
+          Array.isArray(raw.categories) && raw.categories.length > 0
+            ? raw.categories
+            : [raw.category || 'General'],
+        blocks: Array.isArray(raw.blocks) ? raw.blocks : [],
+        tags: Array.isArray(raw.tags) ? raw.tags : [],
+        author: raw.author || {
+          id: raw.authorId || 'u-1',
+          name: raw.authorName || 'Editorial Desk',
+          avatar:
+            raw.authorAvatar ||
+            'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=100&auto=format&fit=crop&q=80',
+          role: 'Administrator',
+        },
+        isFeatured: !!raw.isFeatured,
+        sharesCount: Number(raw.sharesCount) || 0,
+        aiApprovalStatus: raw.aiApprovalStatus || 'approved',
+        targetCountry: raw.targetCountry || undefined,
+        publishedAt: raw.publishedAt || raw.createdAt || raw.updatedAt || '',
+      } as Post;
+    });
+    list.sort((a, b) => (b.updatedAt || b.publishedAt || '').localeCompare(a.updatedAt || a.publishedAt || ''));
+    return list;
+  }
+
+  private mapAffiliateDocs(docs: any[]): AffiliateProduct[] {
+    const products: AffiliateProduct[] = docs.map((d) => {
+      const raw = d.data() as any;
+      return {
+        id: raw.id || d.id,
+        title: raw.title || 'Amazon Product',
+        description: raw.description || '',
+        amazonUrl: raw.amazonUrl || '',
+        imageUrl: raw.imageUrl || '',
+        category: raw.category || 'Recommended Gear',
+        brand: raw.brand || '',
+        price: raw.price || '',
+        originalPrice: raw.originalPrice || '',
+        badgeText: raw.badgeText || '',
+        asin: raw.asin || '',
+        rating:
+          raw.rating !== undefined && Number.isFinite(Number(raw.rating))
+            ? Math.min(5, Math.max(0, Number(raw.rating)))
+            : undefined,
+        reviewCount:
+          raw.reviewCount !== undefined && Number.isFinite(Number(raw.reviewCount))
+            ? Math.max(0, Math.round(Number(raw.reviewCount)))
+            : undefined,
+        isFeatured: !!raw.isFeatured,
+        status: raw.status === 'draft' ? 'draft' : 'published',
+        clicks: Number(raw.clicks) || 0,
+        sortOrder: Number(raw.sortOrder) || 0,
+        createdAt: raw.createdAt || '',
+        updatedAt: raw.updatedAt || '',
+      };
+    });
+    products.sort((a, b) => {
+      if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) {
+        return b.isFeatured ? 1 : -1;
+      }
+      return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
+    });
+    return products;
+  }
+
+  private async fetchPublicOnce(): Promise<void> {
     if (!this.callbacks) return;
+    if (!this.shouldRunPublicFetch()) return;
     const cb = this.callbacks;
 
-    // 1. Config (site_settings & footer_config) - listen first so we know if DB is seeded
+    try {
+      const [cfgSnap, postsSnap, catsSnap, pagesSnap, adsSnap, commentsSnap, affSnap] =
+        await Promise.all([
+          getDocs(query(collection(firestoreDb, 'config'), limit(5))),
+          getDocs(query(collection(firestoreDb, 'posts'), where('status', '==', 'published'), limit(40))),
+          getDocs(query(collection(firestoreDb, 'categories'), limit(40))),
+          getDocs(query(collection(firestoreDb, 'pages'), where('status', '==', 'published'), limit(25))),
+          getDocs(query(collection(firestoreDb, 'ads'), limit(20))),
+          getDocs(query(collection(firestoreDb, 'comments'), where('status', '==', 'approved'), limit(30))),
+          getDocs(query(collection(firestoreDb, 'affiliate_products'), where('status', '==', 'published'), limit(40))),
+        ]);
+
+      cfgSnap.docs.forEach((d) => {
+        const data = d.data();
+        if (d.id === 'site_settings') {
+          this.isRemoteConfigInitialized = true;
+          cb.onPublicSettingsUpdate(data as Partial<SystemSettings>);
+        } else if (d.id === 'footer_config') {
+          cb.onFooterConfigUpdate({
+            aboutText: data.aboutText || '',
+            publisherText: data.publisherText || '',
+            copyrightText: data.copyrightText || '',
+            columns: Array.isArray(data.columns) ? data.columns : [],
+          });
+        }
+      });
+
+      if (!postsSnap.empty || this.isRemoteConfigInitialized) {
+        cb.onPostsUpdate(this.mapPostDocs(postsSnap.docs), this.isRemoteConfigInitialized || !postsSnap.empty);
+      }
+      if (!catsSnap.empty || this.isRemoteConfigInitialized) {
+        cb.onCategoriesUpdate(
+          catsSnap.docs.map((d) => d.data() as Category),
+          this.isRemoteConfigInitialized || !catsSnap.empty
+        );
+      }
+      if (!pagesSnap.empty || this.isRemoteConfigInitialized) {
+        cb.onPagesUpdate(
+          pagesSnap.docs.map((d) => d.data() as Page),
+          this.isRemoteConfigInitialized || !pagesSnap.empty
+        );
+      }
+      if (!adsSnap.empty || this.isRemoteConfigInitialized) {
+        cb.onAdsUpdate(
+          adsSnap.docs.map((d) => d.data() as AdPlacement),
+          this.isRemoteConfigInitialized || !adsSnap.empty
+        );
+      }
+      if (!commentsSnap.empty || this.isRemoteConfigInitialized) {
+        cb.onCommentsUpdate(
+          commentsSnap.docs.map((d) => ({ ...d.data(), authorEmail: '' }) as Comment),
+          this.isRemoteConfigInitialized || !commentsSnap.empty
+        );
+      }
+      cb.onAffiliateProductsUpdate(this.mapAffiliateDocs(affSnap.docs), true);
+      this.markPublicFetchComplete();
+    } catch (error) {
+      this.recordQuotaBackoffIfNeeded(error);
+      handleFirestoreError(error, OperationType.LIST, 'public_sync');
+    }
+  }
+
+  private attachPublicListeners(isAdmin: boolean) {
+    if (!this.callbacks) return;
+    if (!isAdmin) {
+      void this.fetchPublicOnce();
+      return;
+    }
+    const cb = this.callbacks;
+
+    // 1. Config (site_settings & footer_config) - live for admin CMS
     const unsubConfig = onSnapshot(
-      collection(firestoreDb, 'config'),
+      query(collection(firestoreDb, 'config'), limit(5)),
       (snap) => {
         snap.docs.forEach((d) => {
           const data = d.data();
@@ -609,50 +805,22 @@ class FirestoreSyncService {
         });
       },
       (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
         handleFirestoreError(error, OperationType.GET, 'config');
       }
     );
 
-    // 2. Posts (Query published only for visitors; bounded to avoid burning 4KiB read units)
-    const postsQuery = isAdmin
-      ? query(collection(firestoreDb, 'posts'), limit(120))
-      : query(collection(firestoreDb, 'posts'), where('status', '==', 'published'), limit(60));
+    // 2. Posts (bounded to avoid burning 4KiB read units)
+    const postsQuery = query(collection(firestoreDb, 'posts'), limit(120));
     const unsubPosts = onSnapshot(
       postsQuery,
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
-          const list: Post[] = snap.docs.map((d) => {
-            const raw = d.data() as any;
-            return {
-              ...raw,
-              id: raw.id || d.id,
-              category: raw.category || (Array.isArray(raw.categories) && raw.categories[0]) || 'General',
-              categories:
-                Array.isArray(raw.categories) && raw.categories.length > 0
-                  ? raw.categories
-                  : [raw.category || 'General'],
-              blocks: Array.isArray(raw.blocks) ? raw.blocks : [],
-              tags: Array.isArray(raw.tags) ? raw.tags : [],
-              author: raw.author || {
-                id: raw.authorId || 'u-1',
-                name: raw.authorName || 'Editorial Desk',
-                avatar:
-                  raw.authorAvatar ||
-                  'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=100&auto=format&fit=crop&q=80',
-                role: 'Administrator',
-              },
-              isFeatured: !!raw.isFeatured,
-              sharesCount: Number(raw.sharesCount) || 0,
-              aiApprovalStatus: raw.aiApprovalStatus || 'approved',
-              targetCountry: raw.targetCountry || undefined,
-              publishedAt: raw.publishedAt || raw.createdAt || raw.updatedAt || '',
-            } as Post;
-          });
-          list.sort((a, b) => (b.updatedAt || b.publishedAt || '').localeCompare(a.updatedAt || a.publishedAt || ''));
-          cb.onPostsUpdate(list, this.isRemoteConfigInitialized || !snap.empty);
+          cb.onPostsUpdate(this.mapPostDocs(snap.docs), this.isRemoteConfigInitialized || !snap.empty);
         }
       },
       (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
         handleFirestoreError(error, OperationType.LIST, 'posts');
       }
     );
@@ -669,16 +837,14 @@ class FirestoreSyncService {
         }
       },
       (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
         handleFirestoreError(error, OperationType.LIST, 'categories');
       }
     );
 
     // 4. Pages
-    const pagesQuery = isAdmin
-      ? query(collection(firestoreDb, 'pages'), limit(50))
-      : query(collection(firestoreDb, 'pages'), where('status', '==', 'published'), limit(30));
     const unsubPages = onSnapshot(
-      pagesQuery,
+      query(collection(firestoreDb, 'pages'), limit(50)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onPagesUpdate(
@@ -688,6 +854,7 @@ class FirestoreSyncService {
         }
       },
       (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
         handleFirestoreError(error, OperationType.LIST, 'pages');
       }
     );
@@ -704,16 +871,14 @@ class FirestoreSyncService {
         }
       },
       (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
         handleFirestoreError(error, OperationType.LIST, 'ads');
       }
     );
 
     // 6. Comments
-    const commentsQuery = isAdmin
-      ? query(collection(firestoreDb, 'comments'), limit(100))
-      : query(collection(firestoreDb, 'comments'), where('status', '==', 'approved'), limit(60));
     const unsubComments = onSnapshot(
-      commentsQuery,
+      query(collection(firestoreDb, 'comments'), limit(100)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onCommentsUpdate(
@@ -723,56 +888,19 @@ class FirestoreSyncService {
         }
       },
       (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
         handleFirestoreError(error, OperationType.LIST, 'comments');
       }
     );
 
     // 7. Affiliate Products
-    const affQuery = isAdmin
-      ? query(collection(firestoreDb, 'affiliate_products'), limit(80))
-      : query(collection(firestoreDb, 'affiliate_products'), where('status', '==', 'published'), limit(50));
     const unsubAffiliate = onSnapshot(
-      affQuery,
+      query(collection(firestoreDb, 'affiliate_products'), limit(80)),
       (snap) => {
-        const products: AffiliateProduct[] = snap.docs.map((d) => {
-          const raw = d.data() as any;
-          return {
-            id: raw.id || d.id,
-            title: raw.title || 'Amazon Product',
-            description: raw.description || '',
-            amazonUrl: raw.amazonUrl || '',
-            imageUrl: raw.imageUrl || '',
-            category: raw.category || 'Recommended Gear',
-            brand: raw.brand || '',
-            price: raw.price || '',
-            originalPrice: raw.originalPrice || '',
-            badgeText: raw.badgeText || '',
-            asin: raw.asin || '',
-            rating:
-              raw.rating !== undefined && Number.isFinite(Number(raw.rating))
-                ? Math.min(5, Math.max(0, Number(raw.rating)))
-                : undefined,
-            reviewCount:
-              raw.reviewCount !== undefined && Number.isFinite(Number(raw.reviewCount))
-                ? Math.max(0, Math.round(Number(raw.reviewCount)))
-                : undefined,
-            isFeatured: !!raw.isFeatured,
-            status: raw.status === 'draft' ? 'draft' : 'published',
-            clicks: Number(raw.clicks) || 0,
-            sortOrder: Number(raw.sortOrder) || 0,
-            createdAt: raw.createdAt || '',
-            updatedAt: raw.updatedAt || '',
-          };
-        });
-        products.sort((a, b) => {
-          if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) {
-            return b.isFeatured ? 1 : -1;
-          }
-          return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
-        });
-        cb.onAffiliateProductsUpdate(products, true);
+        cb.onAffiliateProductsUpdate(this.mapAffiliateDocs(snap.docs), true);
       },
       (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
         handleFirestoreError(error, OperationType.LIST, 'affiliate_products');
       }
     );
@@ -803,12 +931,14 @@ class FirestoreSyncService {
         }
       },
       (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
         handleFirestoreError(error, OperationType.LIST, 'tags');
       }
     );
 
+    // Base64 media docs can be up to 450KB each (~100 Enterprise read units per doc), so keep initial limit tight
     const unsubMedia = onSnapshot(
-      query(collection(firestoreDb, 'media'), limit(25)),
+      query(collection(firestoreDb, 'media'), limit(10)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onMediaUpdate(
@@ -818,6 +948,7 @@ class FirestoreSyncService {
         }
       },
       (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
         handleFirestoreError(error, OperationType.LIST, 'media');
       }
     );
@@ -827,7 +958,10 @@ class FirestoreSyncService {
       (snap) => {
         if (!snap.empty) cb.onUsersUpdate(snap.docs.map((d) => d.data() as User));
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'users')
+      (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
+        handleFirestoreError(error, OperationType.LIST, 'users');
+      }
     );
 
     const unsubSubs = onSnapshot(
@@ -837,7 +971,10 @@ class FirestoreSyncService {
           cb.onSubscribersUpdate(snap.docs.map((d) => d.data() as NewsletterSubscriber));
         }
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'subscribers')
+      (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
+        handleFirestoreError(error, OperationType.LIST, 'subscribers');
+      }
     );
 
     const unsubCampaigns = onSnapshot(
@@ -847,7 +984,10 @@ class FirestoreSyncService {
           cb.onCampaignsUpdate(snap.docs.map((d) => d.data() as NewsletterCampaign));
         }
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'campaigns')
+      (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
+        handleFirestoreError(error, OperationType.LIST, 'campaigns');
+      }
     );
 
     const unsubLogs = onSnapshot(
@@ -859,7 +999,10 @@ class FirestoreSyncService {
           cb.onLogsUpdate(logs.slice(0, 100));
         }
       },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'logs')
+      (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
+        handleFirestoreError(error, OperationType.LIST, 'logs');
+      }
     );
 
     const unsubAdminConfig = onSnapshot(
@@ -869,7 +1012,10 @@ class FirestoreSyncService {
           cb.onAdminSettingsUpdate(snap.data() as Partial<SystemSettings>);
         }
       },
-      (error) => handleFirestoreError(error, OperationType.GET, 'admin_config/system')
+      (error) => {
+        this.recordQuotaBackoffIfNeeded(error);
+        handleFirestoreError(error, OperationType.GET, 'admin_config/system');
+      }
     );
 
     this.adminUnsubscribers.push(unsubTags, unsubMedia, unsubUsers, unsubSubs, unsubCampaigns, unsubLogs, unsubAdminConfig);
