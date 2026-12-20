@@ -613,6 +613,21 @@ class FirestoreSyncService {
       } catch {
         // Ignore storage error
       }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('app:firebase-quota-exceeded'));
+      }
+    }
+  }
+
+  private clearQuotaBackoff(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      if (window.localStorage.getItem(FirestoreSyncService.QUOTA_BACKOFF_KEY)) {
+        window.localStorage.removeItem(FirestoreSyncService.QUOTA_BACKOFF_KEY);
+        window.dispatchEvent(new CustomEvent('app:firebase-quota-cleared'));
+      }
+    } catch {
+      // Ignore storage error
     }
   }
 
@@ -727,6 +742,11 @@ class FirestoreSyncService {
       if (res.ok) {
         const feed: any = await res.json();
         if (feed && feed.ok !== false) {
+          if (feed.stale || feed.quotaBlocked) {
+            this.recordQuotaBackoffIfNeeded('429 quota resource_exhausted');
+          } else {
+            this.clearQuotaBackoff();
+          }
           if (feed.settings && typeof feed.settings === 'object') {
             this.isRemoteConfigInitialized = true;
             cb.onPublicSettingsUpdate(feed.settings as Partial<SystemSettings>);
@@ -1210,6 +1230,7 @@ class FirestoreSyncService {
       code.includes('http_429') ||
       /quota/i.test(msg)
     ) {
+      this.recordQuotaBackoffIfNeeded('429 quota resource_exhausted');
       return {
         reason: 'quota_exceeded',
         message:

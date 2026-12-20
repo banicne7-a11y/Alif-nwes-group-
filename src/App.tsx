@@ -29,6 +29,7 @@ import { PortfolioShowcaseView } from './components/portfolio/PortfolioShowcaseV
 import { DemoPortfolioManagerView } from './components/portfolio/DemoPortfolioManagerView';
 import { PublicWebsiteView } from './components/website/PublicWebsiteView';
 import { ToastContainer } from './components/common/ToastContainer';
+import { FirebaseQuotaBanner } from './components/common/FirebaseQuotaBanner';
 import { db } from './services/db';
 import { Post } from './types';
 import { parseCurrentRoute, navigateTo, replaceRoute } from './services/router';
@@ -513,6 +514,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
+        <FirebaseQuotaBanner />
         {/* Top Header */}
         <Header
           onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}

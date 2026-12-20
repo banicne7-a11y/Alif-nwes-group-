@@ -91,6 +91,7 @@ export interface PublicFeedPayload {
   affiliateProducts: Array<Record<string, any>>;
   generatedAt: string;
   stale?: boolean;
+  quotaBlocked?: boolean;
 }
 
 interface CacheEntry<T> {
@@ -268,7 +269,7 @@ export async function getPublicFeedData(): Promise<
 
   if (now < quotaBlockedUntil) {
     if (feedCache) {
-      return { ok: true, data: { ...feedCache.data, stale: true } };
+      return { ok: true, data: { ...feedCache.data, stale: true, quotaBlocked: true } };
     }
     return { ok: false, quotaBlocked: true, error: 'Firestore quota temporarily exhausted' };
   }
@@ -420,6 +421,7 @@ export async function getPublicFeedData(): Promise<
         affiliateProducts,
         generatedAt: new Date().toISOString(),
         stale: anyQuota ? true : undefined,
+        quotaBlocked: anyQuota ? true : undefined,
       };
 
       feedCache = { data: payload, fetchedAt: Date.now() };

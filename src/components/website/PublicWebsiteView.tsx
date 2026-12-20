@@ -249,8 +249,25 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
       headers: { Accept: 'application/json' },
     })
       .then(async (res) => {
+        if (res.status === 429 || res.status === 503) {
+          try {
+            window.localStorage.setItem('alif_fb_quota_backoff_until', String(Date.now() + 10 * 60 * 1000));
+          } catch {
+            // Ignore storage errors
+          }
+          window.dispatchEvent(new CustomEvent('app:firebase-quota-exceeded'));
+          return null;
+        }
         if (!res.ok) return null;
         const json: any = await res.json();
+        if (json?.stale) {
+          try {
+            window.localStorage.setItem('alif_fb_quota_backoff_until', String(Date.now() + 10 * 60 * 1000));
+          } catch {
+            // Ignore storage errors
+          }
+          window.dispatchEvent(new CustomEvent('app:firebase-quota-exceeded'));
+        }
         return json?.ok && json?.article ? (json.article as Post) : null;
       })
       .then((fullArticle) => {

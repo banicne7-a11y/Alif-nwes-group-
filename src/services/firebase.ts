@@ -178,6 +178,14 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     path,
   };
   if (isQuotaExhausted) {
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('alif_fb_quota_backoff_until', String(Date.now() + 10 * 60 * 1000));
+      } catch {
+        // Ignore storage error
+      }
+      window.dispatchEvent(new CustomEvent('app:firebase-quota-exceeded'));
+    }
     console.warn('Firestore daily read quota temporarily reached; falling back to cached data.', path);
     return;
   }

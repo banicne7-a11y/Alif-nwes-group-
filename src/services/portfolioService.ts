@@ -404,6 +404,7 @@ function setClientQuotaBackoff(): void {
   } catch {
     // Ignore storage write errors
   }
+  window.dispatchEvent(new CustomEvent('app:firebase-quota-exceeded'));
 }
 
 /**
@@ -689,6 +690,7 @@ export async function fetchAdminPortfolioState(): Promise<{
       config = mapped[0];
     }
   } else if (restConfigs.quotaExceeded) {
+    setClientQuotaBackoff();
     return {
       config: null,
       accessPin: '',
@@ -719,6 +721,7 @@ export async function fetchAdminPortfolioState(): Promise<{
       accessPin = String(restSecret.fields.accessPin || '');
     }
   } else if (restSecret.quotaExceeded) {
+    setClientQuotaBackoff();
     return {
       config,
       accessPin: '',
@@ -741,6 +744,7 @@ export async function fetchAdminPortfolioState(): Promise<{
   if (restProjects.ok) {
     projects = restProjects.docs.map((d) => mapRawProject(d.fields, d.id));
   } else if (restProjects.quotaExceeded) {
+    setClientQuotaBackoff();
     return {
       config,
       accessPin,
