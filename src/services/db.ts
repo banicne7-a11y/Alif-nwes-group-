@@ -1510,11 +1510,25 @@ class DatabaseService {
       onPostsUpdate: (posts, firestoreInitialized) => {
         const deletedIds = this.pendingSync.deletedPosts;
         const pendingIds = this.pendingSync.posts;
+        const existingById = new Map<string, Post>();
+        for (const ep of this.state.posts) {
+          existingById.set(ep.id, ep);
+        }
         const filteredRemote = posts.filter((p) => !deletedIds[p.id]);
         const localPending = this.state.posts.filter((p) => pendingIds[p.id]);
         const byId = new Map<string, Post>();
         for (const p of filteredRemote) {
-          byId.set(p.id, p);
+          const prev = existingById.get(p.id);
+          if (
+            prev &&
+            !p.content &&
+            (!Array.isArray(p.blocks) || p.blocks.length === 0) &&
+            (prev.content || (Array.isArray(prev.blocks) && prev.blocks.length > 0))
+          ) {
+            byId.set(p.id, { ...p, content: prev.content, blocks: prev.blocks });
+          } else {
+            byId.set(p.id, p);
+          }
         }
         for (const lp of localPending) {
           byId.set(lp.id, lp);
@@ -1715,9 +1729,28 @@ class DatabaseService {
 
   private mergePostLists(existing: Post[], incoming: Post[]): Post[] {
     if (incoming.length === 0) return existing;
+    const existingBySlug = new Map<string, Post>();
+    for (const p of existing) {
+      if (p?.slug) existingBySlug.set(p.slug, p);
+    }
     const bySlug = new Map<string, Post>();
     for (const p of incoming) {
-      if (p?.slug) bySlug.set(p.slug, p);
+      if (!p?.slug) continue;
+      const prev = existingBySlug.get(p.slug);
+      if (
+        prev &&
+        !p.content &&
+        (!Array.isArray(p.blocks) || p.blocks.length === 0) &&
+        (prev.content || (Array.isArray(prev.blocks) && prev.blocks.length > 0))
+      ) {
+        bySlug.set(p.slug, {
+          ...p,
+          content: prev.content,
+          blocks: prev.blocks,
+        });
+      } else {
+        bySlug.set(p.slug, p);
+      }
     }
     for (const p of existing) {
       if (p?.slug && !bySlug.has(p.slug)) bySlug.set(p.slug, p);
@@ -1830,6 +1863,23 @@ class DatabaseService {
   // -------------------------
   // Post Operations
   // -------------------------
+  public mergeHydratedPost(post: Post): void {
+    if (!post?.id && !post?.slug) return;
+    const idx = this.state.posts.findIndex(
+      (p) => (post.id && p.id === post.id) || (post.slug && p.slug === post.slug)
+    );
+    if (idx >= 0) {
+      this.state.posts = [
+        ...this.state.posts.slice(0, idx),
+        { ...this.state.posts[idx], ...post },
+        ...this.state.posts.slice(idx + 1),
+      ];
+    } else {
+      this.state.posts = [post, ...this.state.posts];
+    }
+    this.save();
+  }
+
   public getPosts(): Post[] {
     return this.state.posts.map((p) => ({
       ...p,

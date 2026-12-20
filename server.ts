@@ -18,6 +18,7 @@ import {
   getCanonicalArticlePathIfMismatched,
 } from './src/services/ssrSeoRenderer';
 import { resolveMediaAsset } from './src/services/mediaServer';
+import { getPublicFeedData, getPublicArticleBySlug } from './src/services/publicFeedServer';
 import { fetchGoogleTrendsFeed, runGeminiEditorialAction } from './src/services/trendsAndAiServer';
 import { getEditionFromIsoCountry } from './src/utils/countryEditions';
 
@@ -97,6 +98,75 @@ app.get('/api/geo', (req, res) => {
   const countryCode = String(rawCountry).toUpperCase().trim();
   const edition = getEditionFromIsoCountry(countryCode);
   res.json({ countryCode, edition, isBot });
+});
+
+// -------------------------------------------------------------
+// Edge CDN-Cached Public Feed & Article Hydration Endpoints
+// -------------------------------------------------------------
+app.get('/api/public-feed', async (_req, res) => {
+  try {
+    const result = await getPublicFeedData();
+    if (!result.ok) {
+      res.setHeader('Retry-After', '900');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(503).json({
+        ok: false,
+        quotaBlocked: result.quotaBlocked,
+        error: result.error,
+      });
+    }
+    res.setHeader(
+      'Cache-Control',
+      result.data.stale
+        ? 'public, max-age=120, s-maxage=300, stale-while-revalidate=604800'
+        : 'public, max-age=300, s-maxage=3600, stale-while-revalidate=604800'
+    );
+    return res.status(200).json({ ok: true, ...result.data });
+  } catch (err: any) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(503).json({
+      ok: false,
+      quotaBlocked: false,
+      error: err?.message || 'Unable to load public feed',
+    });
+  }
+});
+
+app.get('/api/article', async (req, res) => {
+  const slug = String(req.query?.slug || '').trim();
+  if (!slug) {
+    return res.status(400).json({ ok: false, error: 'Missing slug parameter' });
+  }
+  try {
+    const result = await getPublicArticleBySlug(slug);
+    if (!result.ok) {
+      res.setHeader('Retry-After', '900');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(503).json({
+        ok: false,
+        quotaBlocked: result.quotaBlocked,
+        error: result.error,
+      });
+    }
+    if (!result.article) {
+      res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
+      return res.status(404).json({ ok: true, article: null });
+    }
+    res.setHeader(
+      'Cache-Control',
+      result.stale
+        ? 'public, max-age=180, s-maxage=600, stale-while-revalidate=604800'
+        : 'public, max-age=600, s-maxage=7200, stale-while-revalidate=604800'
+    );
+    return res.status(200).json({ ok: true, article: result.article, stale: result.stale });
+  } catch (err: any) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(503).json({
+      ok: false,
+      quotaBlocked: false,
+      error: err?.message || 'Unable to load article',
+    });
+  }
 });
 
 // -------------------------------------------------------------

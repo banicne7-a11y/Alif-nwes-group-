@@ -715,6 +715,64 @@ class FirestoreSyncService {
     if (!this.shouldRunPublicFetch()) return;
     const cb = this.callbacks;
 
+    // 1. Primary path: single Edge CDN-cached /api/public-feed request (zero direct Firestore reads per visitor)
+    try {
+      const res = await fetch('/api/public-feed', {
+        headers: { Accept: 'application/json' },
+      });
+      if (res.status === 429 || res.status === 503) {
+        this.recordQuotaBackoffIfNeeded('429 quota resource_exhausted');
+        return;
+      }
+      if (res.ok) {
+        const feed: any = await res.json();
+        if (feed && feed.ok !== false) {
+          if (feed.settings && typeof feed.settings === 'object') {
+            this.isRemoteConfigInitialized = true;
+            cb.onPublicSettingsUpdate(feed.settings as Partial<SystemSettings>);
+          }
+          if (feed.footerConfig && typeof feed.footerConfig === 'object') {
+            cb.onFooterConfigUpdate({
+              aboutText: feed.footerConfig.aboutText || '',
+              publisherText: feed.footerConfig.publisherText || '',
+              copyrightText: feed.footerConfig.copyrightText || '',
+              columns: Array.isArray(feed.footerConfig.columns) ? feed.footerConfig.columns : [],
+            });
+          }
+          if (Array.isArray(feed.posts) && (feed.posts.length > 0 || this.isRemoteConfigInitialized)) {
+            cb.onPostsUpdate(feed.posts as Post[], this.isRemoteConfigInitialized || feed.posts.length > 0);
+          }
+          if (Array.isArray(feed.categories) && (feed.categories.length > 0 || this.isRemoteConfigInitialized)) {
+            cb.onCategoriesUpdate(
+              feed.categories as Category[],
+              this.isRemoteConfigInitialized || feed.categories.length > 0
+            );
+          }
+          if (Array.isArray(feed.pages) && (feed.pages.length > 0 || this.isRemoteConfigInitialized)) {
+            cb.onPagesUpdate(feed.pages as Page[], this.isRemoteConfigInitialized || feed.pages.length > 0);
+          }
+          if (Array.isArray(feed.ads) && (feed.ads.length > 0 || this.isRemoteConfigInitialized)) {
+            cb.onAdsUpdate(feed.ads as AdPlacement[], this.isRemoteConfigInitialized || feed.ads.length > 0);
+          }
+          if (Array.isArray(feed.comments) && (feed.comments.length > 0 || this.isRemoteConfigInitialized)) {
+            cb.onCommentsUpdate(
+              feed.comments.map((c: any) => ({ ...c, authorEmail: '' }) as Comment),
+              this.isRemoteConfigInitialized || feed.comments.length > 0
+            );
+          }
+          if (Array.isArray(feed.affiliateProducts)) {
+            cb.onAffiliateProductsUpdate(feed.affiliateProducts as AffiliateProduct[], true);
+          }
+          this.markPublicFetchComplete();
+          return;
+        }
+      }
+    } catch {
+      // Only fall back to direct Firestore SDK below if endpoint is missing/unreachable in offline dev
+    }
+
+    if (this.isQuotaBackoffActive()) return;
+
     try {
       const [cfgSnap, postsSnap, catsSnap, pagesSnap, adsSnap, commentsSnap, affSnap] =
         await Promise.all([
@@ -1313,11 +1371,13 @@ class FirestoreSyncService {
   }
 
   public async incrementPostViewsRemote(postId: string): Promise<void> {
+    if (this.isQuotaBackoffActive()) return;
     const cleanId = safeId(postId);
     const path = `posts/${cleanId}`;
     try {
       await updateDoc(doc(firestoreDb, 'posts', cleanId), { views: increment(1) });
     } catch (error) {
+      this.recordQuotaBackoffIfNeeded(error);
       // Ignore only not-found for unseeded drafts; log permission diagnostics for monitoring
       const msg = error instanceof Error ? error.message : String(error);
       if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
@@ -1327,11 +1387,13 @@ class FirestoreSyncService {
   }
 
   public async incrementAffiliateClickRemote(productId: string): Promise<void> {
+    if (this.isQuotaBackoffActive()) return;
     const cleanId = safeId(productId);
     const path = `affiliate_products/${cleanId}`;
     try {
       await updateDoc(doc(firestoreDb, 'affiliate_products', cleanId), { clicks: increment(1) });
     } catch (error) {
+      this.recordQuotaBackoffIfNeeded(error);
       const msg = error instanceof Error ? error.message : String(error);
       if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
         console.warn(`Firestore affiliate click increment warning on ${path}:`, msg);

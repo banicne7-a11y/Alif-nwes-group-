@@ -227,6 +227,52 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
     }
   }, [activeArticle?.id, activeArticle?.status]);
 
+  // Hydrate full article body on demand from Edge CDN-cached /api/article (keeps public-feed tiny)
+  React.useEffect(() => {
+    let cancelled = false;
+    const needsBody =
+      activeArticle &&
+      activeArticle.slug &&
+      !activeArticle.content &&
+      (!Array.isArray(activeArticle.blocks) || activeArticle.blocks.length === 0);
+
+    const route = parseCurrentRoute();
+    const targetSlug = needsBody
+      ? activeArticle.slug
+      : !activeArticle && route.type === 'article' && route.slug
+      ? route.slug
+      : '';
+
+    if (!targetSlug) return;
+
+    fetch(`/api/article?slug=${encodeURIComponent(targetSlug)}`, {
+      headers: { Accept: 'application/json' },
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const json: any = await res.json();
+        return json?.ok && json?.article ? (json.article as Post) : null;
+      })
+      .then((fullArticle) => {
+        if (cancelled || !fullArticle) return;
+        db.mergeHydratedPost(fullArticle);
+        setActiveArticle((prev) => {
+          if (!prev || prev.slug === fullArticle.slug || prev.id === fullArticle.id) {
+            return { ...(prev || {}), ...fullArticle };
+          }
+          return prev;
+        });
+        setRouteResolving(false);
+      })
+      .catch(() => {
+        // Keep existing cached/SSR summary state if offline
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeArticle?.slug, activeArticle?.id, activeArticle?.content, activeArticle?.blocks?.length]);
+
   // Sync direct-URL route props whenever App.tsx resolves article/page after Firestore loads
   React.useEffect(() => {
     if (initialPost) {

@@ -361,6 +361,51 @@ export function resolvePortfolioImage(project: Pick<PortfolioProject, 'imageUrl'
   return '';
 }
 
+const PUBLIC_PORTFOLIO_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function readSessionCache<T>(key: string): T | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage?.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.ts === 'number' && Date.now() - parsed.ts < PUBLIC_PORTFOLIO_CACHE_TTL_MS) {
+      return parsed.data as T;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writeSessionCache<T>(key: string, data: T): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage?.setItem(key, JSON.stringify({ ts: Date.now(), data }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function isClientQuotaBackoffActive(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const until = Number(window.localStorage?.getItem('alif_fb_quota_backoff_until') || 0);
+    return Number.isFinite(until) && Date.now() < until;
+  } catch {
+    return false;
+  }
+}
+
+function setClientQuotaBackoff(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.setItem('alif_fb_quota_backoff_until', String(Date.now() + 10 * 60 * 1000));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 /**
  * Public lookup strictly by exact secretSlug document ID.
  * If the slug doesn't exist or is inactive, returns null (no enumeration possible).
@@ -368,6 +413,15 @@ export function resolvePortfolioImage(project: Pick<PortfolioProject, 'imageUrl'
 export async function fetchShowcaseConfigBySlug(secretSlug: string): Promise<PortfolioConfig | null> {
   const cleanSlug = String(secretSlug || '').toLowerCase().trim();
   if (!cleanSlug || !/^[a-z0-9_-]{4,128}$/.test(cleanSlug)) {
+    return null;
+  }
+
+  const cacheKey = `alif_pf_cfg_${cleanSlug}`;
+  const cached = readSessionCache<PortfolioConfig | null>(cacheKey);
+  if (cached !== null) {
+    return cached;
+  }
+  if (isClientQuotaBackoffActive()) {
     return null;
   }
 
@@ -381,12 +435,18 @@ export async function fetchShowcaseConfigBySlug(secretSlug: string): Promise<Por
       firebaseConfig.apiKey
     )}`;
     const res = await fetch(endpoint, { cache: 'no-store' });
+    if (res.status === 429) {
+      setClientQuotaBackoff();
+      return null;
+    }
     if (res.status === 404) return null;
     if (res.ok) {
       const json: any = await res.json();
       if (json?.fields) {
         const cfg = mapRawConfig(parseFirestoreFields(json.fields), cleanSlug);
-        return cfg.isActive ? cfg : null;
+        const result = cfg.isActive ? cfg : null;
+        if (result) writeSessionCache(cacheKey, result);
+        return result;
       }
       return null;
     }
@@ -394,11 +454,15 @@ export async function fetchShowcaseConfigBySlug(secretSlug: string): Promise<Por
     // Fall back to Firestore SDK below if offline/network error
   }
 
+  if (isClientQuotaBackoffActive()) return null;
+
   try {
     const snap = await getDoc(doc(firestoreDb, 'portfolio_config', cleanSlug));
     if (snap.exists()) {
       const cfg = mapRawConfig(snap.data() as Record<string, any>, snap.id);
-      return cfg.isActive ? cfg : null;
+      const result = cfg.isActive ? cfg : null;
+      if (result) writeSessionCache(cacheKey, result);
+      return result;
     }
     return null;
   } catch (err) {
@@ -408,6 +472,15 @@ export async function fetchShowcaseConfigBySlug(secretSlug: string): Promise<Por
 }
 
 export async function fetchPublishedPortfolioProjects(): Promise<PortfolioProject[]> {
+  const cacheKey = 'alif_pf_projects_pub';
+  const cached = readSessionCache<PortfolioProject[]>(cacheKey);
+  if (cached !== null) {
+    return cached;
+  }
+  if (isClientQuotaBackoffActive()) {
+    return [];
+  }
+
   try {
     const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
       firebaseConfig.projectId
@@ -432,6 +505,10 @@ export async function fetchPublishedPortfolioProjects(): Promise<PortfolioProjec
         },
       }),
     });
+    if (res.status === 429) {
+      setClientQuotaBackoff();
+      return [];
+    }
     if (res.ok) {
       const rows: any[] = await res.json();
       const items = rows
@@ -445,11 +522,14 @@ export async function fetchPublishedPortfolioProjects(): Promise<PortfolioProjec
         if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) return b.isFeatured ? 1 : -1;
         return (a.sortOrder || 999) - (b.sortOrder || 999);
       });
+      writeSessionCache(cacheKey, items);
       return items;
     }
   } catch {
     // Fall back to Firestore SDK below
   }
+
+  if (isClientQuotaBackoffActive()) return [];
 
   try {
     const q = query(
@@ -463,6 +543,7 @@ export async function fetchPublishedPortfolioProjects(): Promise<PortfolioProjec
       if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) return b.isFeatured ? 1 : -1;
       return (a.sortOrder || 999) - (b.sortOrder || 999);
     });
+    writeSessionCache(cacheKey, items);
     return items;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'portfolio_projects');
@@ -747,6 +828,15 @@ export async function savePortfolioConfigAsync(
 
   for (const oldId of idsToDelete) {
     await firestoreSync.deleteRemoteDocDetailed('portfolio_config', oldId).catch(() => {});
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage?.removeItem(`alif_pf_cfg_${cleanSlug}`);
+      if (previousSlug) window.sessionStorage?.removeItem(`alif_pf_cfg_${previousSlug}`);
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   return { ok: true, config: normalized };

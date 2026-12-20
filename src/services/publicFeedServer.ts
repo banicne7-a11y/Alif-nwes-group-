@@ -1,0 +1,539 @@
+import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+
+const FEED_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour fresh in-memory
+const ARTICLE_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours fresh in-memory per slug
+const QUOTA_BACKOFF_MS = 15 * 60 * 1000; // 15 min circuit-breaker on 429
+const MAX_ARTICLE_CACHE_ENTRIES = 120;
+
+const POST_SUMMARY_SELECT_FIELDS = [
+  'id',
+  'title',
+  'subtitle',
+  'slug',
+  'excerpt',
+  'category',
+  'categories',
+  'tags',
+  'authorId',
+  'authorName',
+  'authorAvatar',
+  'status',
+  'featuredImage',
+  'imageCaption',
+  'seo',
+  'targetCountry',
+  'isBreaking',
+  'isTrending',
+  'isHomepageSlider',
+  'isEditorPick',
+  'isFeatured',
+  'isAiGenerated',
+  'aiApprovalStatus',
+  'views',
+  'commentsCount',
+  'sharesCount',
+  'readTime',
+  'readTimeMinutes',
+  'createdAt',
+  'publishedAt',
+  'updatedAt',
+];
+
+function firestoreValueToJs(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if (val.stringValue !== undefined) return String(val.stringValue);
+  if (val.integerValue !== undefined) return Number(val.integerValue);
+  if (val.doubleValue !== undefined) return Number(val.doubleValue);
+  if (val.booleanValue !== undefined) return Boolean(val.booleanValue);
+  if (val.nullValue !== undefined) return null;
+  if (val.arrayValue) {
+    return Array.isArray(val.arrayValue.values)
+      ? val.arrayValue.values.map((v: any) => firestoreValueToJs(v))
+      : [];
+  }
+  if (val.mapValue) {
+    return firestoreFieldsToObject(val.mapValue.fields);
+  }
+  return undefined;
+}
+
+function firestoreFieldsToObject(fields: Record<string, any> | undefined): Record<string, any> {
+  const out: Record<string, any> = {};
+  if (!fields) return out;
+  for (const [k, v] of Object.entries(fields)) {
+    const parsed = firestoreValueToJs(v);
+    if (parsed !== undefined) out[k] = parsed;
+  }
+  return out;
+}
+
+function getFirestoreBaseUrl(): string {
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents`;
+}
+
+function getDocIdFromName(name: string | undefined): string {
+  const parts = String(name || '').split('/');
+  return parts[parts.length - 1] || '';
+}
+
+export interface PublicFeedPayload {
+  settings: Record<string, any> | null;
+  footerConfig: Record<string, any> | null;
+  posts: Array<Record<string, any>>;
+  categories: Array<Record<string, any>>;
+  pages: Array<Record<string, any>>;
+  ads: Array<Record<string, any>>;
+  comments: Array<Record<string, any>>;
+  affiliateProducts: Array<Record<string, any>>;
+  generatedAt: string;
+  stale?: boolean;
+}
+
+interface CacheEntry<T> {
+  data: T;
+  fetchedAt: number;
+}
+
+let feedCache: CacheEntry<PublicFeedPayload> | null = null;
+let inFlightFeedPromise: Promise<{ ok: true; data: PublicFeedPayload } | { ok: false; quotaBlocked: boolean; error: string }> | null = null;
+let quotaBlockedUntil = 0;
+
+const articleCache = new Map<string, CacheEntry<Record<string, any> | null>>();
+const inFlightArticlePromises = new Map<
+  string,
+  Promise<{ ok: true; article: Record<string, any> | null; stale?: boolean } | { ok: false; quotaBlocked: boolean; error: string }>
+>();
+
+function isQuotaError(status: number, bodyText: string): boolean {
+  return status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(bodyText);
+}
+
+function tripQuotaBackoff(): void {
+  quotaBlockedUntil = Date.now() + QUOTA_BACKOFF_MS;
+}
+
+async function runStructuredQuery(
+  structuredQuery: Record<string, any>
+): Promise<{ ok: true; docs: Array<{ id: string; data: Record<string, any> }> } | { ok: false; quotaBlocked: boolean; error: string }> {
+  const url = `${getFirestoreBaseUrl()}:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ structuredQuery }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const quota = isQuotaError(res.status, errText);
+    if (quota) tripQuotaBackoff();
+    return {
+      ok: false,
+      quotaBlocked: quota,
+      error: `Firestore query HTTP ${res.status}`,
+    };
+  }
+
+  const rows: any[] = await res.json();
+  const docs = (Array.isArray(rows) ? rows : [])
+    .filter((r) => r?.document?.fields)
+    .map((r) => ({
+      id: getDocIdFromName(r.document.name),
+      data: firestoreFieldsToObject(r.document.fields),
+    }));
+
+  return { ok: true, docs };
+}
+
+async function listCollectionDocs(
+  collectionId: string,
+  pageSize: number
+): Promise<{ ok: true; docs: Array<{ id: string; data: Record<string, any> }> } | { ok: false; quotaBlocked: boolean; error: string }> {
+  const url = `${getFirestoreBaseUrl()}/${encodeURIComponent(collectionId)}?pageSize=${pageSize}&key=${encodeURIComponent(
+    firebaseConfig.apiKey
+  )}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const quota = isQuotaError(res.status, errText);
+    if (quota) tripQuotaBackoff();
+    return {
+      ok: false,
+      quotaBlocked: quota,
+      error: `Firestore list ${collectionId} HTTP ${res.status}`,
+    };
+  }
+  const json: any = await res.json();
+  const rawDocs = Array.isArray(json?.documents) ? json.documents : [];
+  const docs = rawDocs
+    .filter((d: any) => d?.fields)
+    .map((d: any) => ({
+      id: getDocIdFromName(d.name),
+      data: firestoreFieldsToObject(d.fields),
+    }));
+  return { ok: true, docs };
+}
+
+function mapPostObject(raw: Record<string, any>, fallbackId: string, includeBody: boolean): Record<string, any> {
+  const id = String(raw.id || fallbackId);
+  const category = String(
+    raw.category || (Array.isArray(raw.categories) && raw.categories[0]) || 'General'
+  );
+  const categories =
+    Array.isArray(raw.categories) && raw.categories.length > 0 ? raw.categories : [category];
+
+  const base: Record<string, any> = {
+    ...raw,
+    id,
+    slug: String(raw.slug || id),
+    title: String(raw.title || 'Untitled'),
+    subtitle: String(raw.subtitle || ''),
+    excerpt: String(raw.excerpt || raw.subtitle || raw.title || ''),
+    category,
+    categories,
+    tags: Array.isArray(raw.tags) ? raw.tags : [],
+    author: raw.author || {
+      id: String(raw.authorId || 'u-1'),
+      name: String(raw.authorName || 'Editorial Desk'),
+      avatar:
+        String(raw.authorAvatar || '') ||
+        'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=100&auto=format&fit=crop&q=80',
+      role: 'Administrator',
+    },
+    isFeatured: Boolean(raw.isFeatured),
+    isBreaking: Boolean(raw.isBreaking),
+    isTrending: Boolean(raw.isTrending),
+    isHomepageSlider: Boolean(raw.isHomepageSlider),
+    isEditorPick: Boolean(raw.isEditorPick),
+    sharesCount: Number(raw.sharesCount) || 0,
+    views: Number(raw.views) || 0,
+    commentsCount: Number(raw.commentsCount) || 0,
+    aiApprovalStatus: raw.aiApprovalStatus || 'approved',
+    targetCountry: raw.targetCountry || undefined,
+    publishedAt: String(raw.publishedAt || raw.createdAt || raw.updatedAt || ''),
+    updatedAt: String(raw.updatedAt || raw.publishedAt || ''),
+  };
+
+  if (includeBody) {
+    base.content = String(raw.content || '');
+    base.blocks = Array.isArray(raw.blocks) ? raw.blocks : [];
+  } else {
+    base.content = '';
+    base.blocks = [];
+  }
+
+  return base;
+}
+
+function mapAffiliateObject(raw: Record<string, any>, fallbackId: string): Record<string, any> {
+  return {
+    id: String(raw.id || fallbackId),
+    title: String(raw.title || 'Amazon Product'),
+    description: String(raw.description || ''),
+    amazonUrl: String(raw.amazonUrl || ''),
+    imageUrl: String(raw.imageUrl || ''),
+    category: String(raw.category || 'Recommended Gear'),
+    brand: String(raw.brand || ''),
+    price: String(raw.price || ''),
+    originalPrice: String(raw.originalPrice || ''),
+    badgeText: String(raw.badgeText || ''),
+    asin: String(raw.asin || ''),
+    rating:
+      raw.rating !== undefined && Number.isFinite(Number(raw.rating))
+        ? Math.min(5, Math.max(0, Number(raw.rating)))
+        : undefined,
+    reviewCount:
+      raw.reviewCount !== undefined && Number.isFinite(Number(raw.reviewCount))
+        ? Math.max(0, Math.round(Number(raw.reviewCount)))
+        : undefined,
+    isFeatured: Boolean(raw.isFeatured),
+    status: raw.status === 'draft' ? 'draft' : 'published',
+    clicks: Number(raw.clicks) || 0,
+    sortOrder: Number(raw.sortOrder) || 0,
+    createdAt: String(raw.createdAt || ''),
+    updatedAt: String(raw.updatedAt || ''),
+  };
+}
+
+export async function getPublicFeedData(): Promise<
+  { ok: true; data: PublicFeedPayload } | { ok: false; quotaBlocked: boolean; error: string }
+> {
+  const now = Date.now();
+  if (feedCache && now - feedCache.fetchedAt < FEED_CACHE_TTL_MS) {
+    return { ok: true, data: feedCache.data };
+  }
+
+  if (now < quotaBlockedUntil) {
+    if (feedCache) {
+      return { ok: true, data: { ...feedCache.data, stale: true } };
+    }
+    return { ok: false, quotaBlocked: true, error: 'Firestore quota temporarily exhausted' };
+  }
+
+  if (inFlightFeedPromise) {
+    return inFlightFeedPromise;
+  }
+
+  inFlightFeedPromise = (async () => {
+    try {
+      const [cfgRes, postsRes, catsRes, pagesRes, adsRes, commentsRes, affRes] = await Promise.all([
+        listCollectionDocs('config', 5),
+        runStructuredQuery({
+          select: {
+            fields: POST_SUMMARY_SELECT_FIELDS.map((fieldPath) => ({ fieldPath })),
+          },
+          from: [{ collectionId: 'posts' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+          limit: 40,
+        }),
+        listCollectionDocs('categories', 40),
+        runStructuredQuery({
+          from: [{ collectionId: 'pages' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+          limit: 30,
+        }),
+        listCollectionDocs('ads', 25),
+        runStructuredQuery({
+          from: [{ collectionId: 'comments' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'approved' },
+            },
+          },
+          limit: 30,
+        }),
+        runStructuredQuery({
+          from: [{ collectionId: 'affiliate_products' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+          limit: 40,
+        }),
+      ]);
+
+      const anyQuota =
+        (!cfgRes.ok && cfgRes.quotaBlocked) ||
+        (!postsRes.ok && postsRes.quotaBlocked) ||
+        (!catsRes.ok && catsRes.quotaBlocked) ||
+        (!pagesRes.ok && pagesRes.quotaBlocked) ||
+        (!adsRes.ok && adsRes.quotaBlocked) ||
+        (!commentsRes.ok && commentsRes.quotaBlocked) ||
+        (!affRes.ok && affRes.quotaBlocked);
+
+      const allFailed =
+        !cfgRes.ok && !postsRes.ok && !catsRes.ok && !pagesRes.ok && !adsRes.ok && !commentsRes.ok && !affRes.ok;
+
+      if (allFailed || (anyQuota && !postsRes.ok)) {
+        if (feedCache) {
+          return { ok: true as const, data: { ...feedCache.data, stale: true } };
+        }
+        return {
+          ok: false as const,
+          quotaBlocked: anyQuota,
+          error: anyQuota ? 'Firestore quota temporarily exhausted' : 'Failed to load public feed',
+        };
+      }
+
+      let settings: Record<string, any> | null = feedCache?.data.settings ?? null;
+      let footerConfig: Record<string, any> | null = feedCache?.data.footerConfig ?? null;
+      if (cfgRes.ok) {
+        for (const d of cfgRes.docs) {
+          if (d.id === 'site_settings') {
+            settings = d.data;
+          } else if (d.id === 'footer_config') {
+            footerConfig = {
+              aboutText: d.data.aboutText || '',
+              publisherText: d.data.publisherText || '',
+              copyrightText: d.data.copyrightText || '',
+              columns: Array.isArray(d.data.columns) ? d.data.columns : [],
+            };
+          }
+        }
+      }
+
+      const posts = postsRes.ok
+        ? postsRes.docs
+            .map((d) => mapPostObject(d.data, d.id, false))
+            .sort((a, b) =>
+              String(b.updatedAt || b.publishedAt || '').localeCompare(String(a.updatedAt || a.publishedAt || ''))
+            )
+        : feedCache?.data.posts ?? [];
+
+      const categories = catsRes.ok
+        ? catsRes.docs.map((d) => ({ ...d.data, id: d.data.id || d.id }))
+        : feedCache?.data.categories ?? [];
+
+      const pages = pagesRes.ok
+        ? pagesRes.docs.map((d) => ({ ...d.data, id: d.data.id || d.id }))
+        : feedCache?.data.pages ?? [];
+
+      const ads = adsRes.ok
+        ? adsRes.docs.map((d) => ({ ...d.data, id: d.data.id || d.id }))
+        : feedCache?.data.ads ?? [];
+
+      const comments = commentsRes.ok
+        ? commentsRes.docs.map((d) => {
+            const safe: Record<string, any> = { ...d.data, id: d.data.id || d.id };
+            delete safe.authorEmail;
+            return safe;
+          })
+        : feedCache?.data.comments ?? [];
+
+      const affiliateProducts = affRes.ok
+        ? affRes.docs
+            .map((d) => mapAffiliateObject(d.data, d.id))
+            .sort((a, b) => {
+              if (Boolean(b.isFeatured) !== Boolean(a.isFeatured)) return b.isFeatured ? 1 : -1;
+              return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+            })
+        : feedCache?.data.affiliateProducts ?? [];
+
+      const payload: PublicFeedPayload = {
+        settings,
+        footerConfig,
+        posts,
+        categories,
+        pages,
+        ads,
+        comments,
+        affiliateProducts,
+        generatedAt: new Date().toISOString(),
+        stale: anyQuota ? true : undefined,
+      };
+
+      feedCache = { data: payload, fetchedAt: Date.now() };
+      return { ok: true as const, data: payload };
+    } catch (err: any) {
+      if (feedCache) {
+        return { ok: true as const, data: { ...feedCache.data, stale: true } };
+      }
+      return {
+        ok: false as const,
+        quotaBlocked: false,
+        error: err?.message || 'Unknown public feed error',
+      };
+    } finally {
+      inFlightFeedPromise = null;
+    }
+  })();
+
+  return inFlightFeedPromise;
+}
+
+export async function getPublicArticleBySlug(rawSlug: string): Promise<
+  | { ok: true; article: Record<string, any> | null; stale?: boolean }
+  | { ok: false; quotaBlocked: boolean; error: string }
+> {
+  const slug = String(rawSlug || '').trim().slice(0, 300);
+  if (!slug || !/^[a-zA-Z0-9._-]+$/.test(slug)) {
+    return { ok: true, article: null };
+  }
+
+  const now = Date.now();
+  const cached = articleCache.get(slug);
+  if (cached && now - cached.fetchedAt < ARTICLE_CACHE_TTL_MS) {
+    return { ok: true, article: cached.data };
+  }
+
+  if (now < quotaBlockedUntil) {
+    if (cached) {
+      return { ok: true, article: cached.data, stale: true };
+    }
+    return { ok: false, quotaBlocked: true, error: 'Firestore quota temporarily exhausted' };
+  }
+
+  const existingPromise = inFlightArticlePromises.get(slug);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const fetchPromise = (async () => {
+    try {
+      const bySlug = await runStructuredQuery({
+        from: [{ collectionId: 'posts' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'slug' },
+            op: 'EQUAL',
+            value: { stringValue: slug },
+          },
+        },
+        limit: 1,
+      });
+
+      if (!bySlug.ok) {
+        if (cached) {
+          return { ok: true as const, article: cached.data, stale: true };
+        }
+        return { ok: false as const, quotaBlocked: bySlug.quotaBlocked, error: bySlug.error };
+      }
+
+      let foundDoc = bySlug.docs[0] || null;
+      if (!foundDoc) {
+        const directRes = await fetch(
+          `${getFirestoreBaseUrl()}/posts/${encodeURIComponent(slug)}?key=${encodeURIComponent(firebaseConfig.apiKey)}`
+        );
+        if (directRes.ok) {
+          const json: any = await directRes.json();
+          if (json?.fields) {
+            foundDoc = {
+              id: getDocIdFromName(json.name) || slug,
+              data: firestoreFieldsToObject(json.fields),
+            };
+          }
+        } else if (directRes.status !== 404) {
+          const errText = await directRes.text().catch(() => '');
+          if (isQuotaError(directRes.status, errText)) {
+            tripQuotaBackoff();
+            if (cached) return { ok: true as const, article: cached.data, stale: true };
+            return { ok: false as const, quotaBlocked: true, error: 'Firestore quota temporarily exhausted' };
+          }
+        }
+      }
+
+      const mapped =
+        foundDoc && foundDoc.data.status === 'published'
+          ? mapPostObject(foundDoc.data, foundDoc.id, true)
+          : null;
+
+      if (articleCache.size >= MAX_ARTICLE_CACHE_ENTRIES) {
+        const oldestKey = articleCache.keys().next().value;
+        if (oldestKey) articleCache.delete(oldestKey);
+      }
+      articleCache.set(slug, { data: mapped, fetchedAt: Date.now() });
+
+      return { ok: true as const, article: mapped };
+    } catch (err: any) {
+      if (cached) {
+        return { ok: true as const, article: cached.data, stale: true };
+      }
+      return { ok: false as const, quotaBlocked: false, error: err?.message || 'Article fetch failed' };
+    } finally {
+      inFlightArticlePromises.delete(slug);
+    }
+  })();
+
+  inFlightArticlePromises.set(slug, fetchPromise);
+  return fetchPromise;
+}

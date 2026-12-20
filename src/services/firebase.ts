@@ -111,9 +111,10 @@ if (typeof window !== 'undefined') {
   });
 }
 
-// Boot connection test throttled to once per browser session to avoid unnecessary daily reads
+// Boot connection test restricted to /admin routes and once per session to preserve daily read quota
 async function testConnection() {
   if (typeof window === 'undefined') return;
+  if (!window.location.pathname.startsWith('/admin')) return;
   try {
     if (window.sessionStorage?.getItem('alif_fb_conn_checked')) return;
     window.sessionStorage?.setItem('alif_fb_conn_checked', '1');

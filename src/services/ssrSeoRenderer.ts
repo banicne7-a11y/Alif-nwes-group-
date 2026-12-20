@@ -876,17 +876,45 @@ function injectSocialMetaTags(
   return out.replace(/<\/head>/i, `    ${tags}\n  </head>`);
 }
 
-async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]> {
-  const now = Date.now();
-  const cached = countryPostsCache.get(country);
-  if (cached && now < cached.expiresAt) {
-    return cached.items;
-  }
+const POST_CARD_SELECT_FIELDS = [
+  'id',
+  'title',
+  'subtitle',
+  'slug',
+  'excerpt',
+  'category',
+  'categories',
+  'tags',
+  'authorId',
+  'authorName',
+  'authorAvatar',
+  'status',
+  'featuredImage',
+  'seo',
+  'targetCountry',
+  'isBreaking',
+  'isTrending',
+  'isHomepageSlider',
+  'isEditorPick',
+  'views',
+  'createdAt',
+  'publishedAt',
+  'updatedAt',
+  'readTime',
+].map((fieldPath) => ({ fieldPath }));
 
-  let docs: Array<Record<string, any>>;
+let cachedPublishedPostDocs: { expiresAt: number; docs: Array<Record<string, any>> } | null = null;
+let cachedCategoriesDocs: { expiresAt: number; docs: Array<Record<string, any>> } | null = null;
+
+async function fetchSharedPublishedPostSummaries(): Promise<Array<Record<string, any>>> {
+  const now = Date.now();
+  if (cachedPublishedPostDocs && now < cachedPublishedPostDocs.expiresAt) {
+    return cachedPublishedPostDocs.docs;
+  }
   try {
-    docs = await queryFirestore({
+    const docs = await queryFirestore({
       from: [{ collectionId: 'posts' }],
+      select: { fields: POST_CARD_SELECT_FIELDS },
       where: {
         fieldFilter: {
           field: { fieldPath: 'status' },
@@ -896,8 +924,40 @@ async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]>
       },
       limit: 40,
     });
+    cachedPublishedPostDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
+    return docs;
   } catch {
-    return cached?.items || [];
+    return cachedPublishedPostDocs?.docs || [];
+  }
+}
+
+async function fetchSharedCategoriesDocs(): Promise<Array<Record<string, any>>> {
+  const now = Date.now();
+  if (cachedCategoriesDocs && now < cachedCategoriesDocs.expiresAt) {
+    return cachedCategoriesDocs.docs;
+  }
+  try {
+    const docs = await queryFirestore({
+      from: [{ collectionId: 'categories' }],
+      limit: 40,
+    });
+    cachedCategoriesDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
+    return docs;
+  } catch {
+    return cachedCategoriesDocs?.docs || [];
+  }
+}
+
+async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]> {
+  const now = Date.now();
+  const cached = countryPostsCache.get(country);
+  if (cached && now < cached.expiresAt) {
+    return cached.items;
+  }
+
+  const docs = await fetchSharedPublishedPostSummaries();
+  if (docs.length === 0 && cached?.items?.length) {
+    return cached.items;
   }
 
   const items = docs
@@ -966,21 +1026,8 @@ async function fetchCategoryPostsAndMeta(categorySlug: string): Promise<{
 
   try {
     const [catDocs, postDocs] = await Promise.all([
-      queryFirestore({
-        from: [{ collectionId: 'categories' }],
-        limit: 40,
-      }).catch(() => []),
-      queryFirestore({
-        from: [{ collectionId: 'posts' }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'status' },
-            op: 'EQUAL',
-            value: { stringValue: 'published' },
-          },
-        },
-        limit: 40,
-      }).catch(() => []),
+      fetchSharedCategoriesDocs(),
+      fetchSharedPublishedPostSummaries(),
     ]);
 
     for (const cf of catDocs) {
