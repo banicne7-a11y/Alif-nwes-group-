@@ -9,6 +9,9 @@ import {
   onSnapshot,
   query,
   where,
+  orderBy,
+  startAfter,
+  documentId,
   limit,
   writeBatch,
   increment,
@@ -447,7 +450,11 @@ export function sanitizeAffiliateProduct(p: AffiliateProduct): Record<string, an
 // Real-Time Sync Callbacks
 // -------------------------------------------------------------
 export interface SyncCallbacks {
-  onPostsUpdate: (posts: Post[], firestoreInitialized: boolean) => void;
+  onPostsUpdate: (
+    posts: Post[],
+    firestoreInitialized: boolean,
+    meta?: { hasMore?: boolean; nextCursor?: string | null; append?: boolean }
+  ) => void;
   onCategoriesUpdate: (categories: Category[], firestoreInitialized: boolean) => void;
   onTagsUpdate: (tags: Tag[], firestoreInitialized: boolean) => void;
   onPagesUpdate: (pages: Page[], firestoreInitialized: boolean) => void;
@@ -588,7 +595,7 @@ class FirestoreSyncService {
 
   private static readonly PUBLIC_SYNC_TS_KEY = 'alif_pub_fb_sync_ts';
   private static readonly QUOTA_BACKOFF_KEY = 'alif_fb_quota_backoff_until';
-  private static readonly PUBLIC_SYNC_INTERVAL_MS = 15 * 60 * 1000;
+  private static readonly PUBLIC_SYNC_INTERVAL_MS = 10 * 60 * 1000;
   private static readonly QUOTA_BACKOFF_MS = 10 * 60 * 1000;
 
   private isQuotaBackoffActive(): boolean {
@@ -628,6 +635,212 @@ class FirestoreSyncService {
       }
     } catch {
       // Ignore storage error
+    }
+  }
+
+  public invalidatePublicCache(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.removeItem(FirestoreSyncService.PUBLIC_SYNC_TS_KEY);
+    } catch {
+      // Ignore storage error
+    }
+    const user = auth.currentUser;
+    if (user) {
+      user
+        .getIdToken()
+        .then((token) => {
+          if (!token) return;
+          return fetch('/api/cache-invalidate', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+        })
+        .catch(() => {
+          // Non-fatal cache invalidation
+        });
+    }
+  }
+
+  private encodePostCursor(cursor: { updatedAt: string; id: string }): string {
+    try {
+      return btoa(JSON.stringify(cursor));
+    } catch {
+      return '';
+    }
+  }
+
+  private decodePostCursor(raw?: string | null): { updatedAt: string; id: string } | null {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+      const normalized = raw.replace(/-/g, '+').replace(/_/g, '/');
+      const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+      const parsed = JSON.parse(atob(padded));
+      if (parsed && typeof parsed.updatedAt === 'string' && typeof parsed.id === 'string') {
+        return { updatedAt: parsed.updatedAt, id: parsed.id };
+      }
+    } catch {
+      // Ignore malformed cursor
+    }
+    return null;
+  }
+
+  public async loadAdminPostsPage(options: {
+    pageSize?: number;
+    cursor?: { updatedAt: string; id: string } | null;
+  } = {}): Promise<{
+    posts: Post[];
+    hasMore: boolean;
+    lastCursor: { updatedAt: string; id: string } | null;
+  }> {
+    const safeSize = Math.min(20, Math.max(1, options.pageSize || 20));
+    if (this.isQuotaBackoffActive()) {
+      return { posts: [], hasMore: false, lastCursor: null };
+    }
+
+    try {
+      const constraints: any[] = [
+        orderBy('updatedAt', 'desc'),
+        orderBy(documentId(), 'desc'),
+      ];
+      if (options.cursor) {
+        constraints.push(startAfter(options.cursor.updatedAt, options.cursor.id));
+      }
+      constraints.push(limit(safeSize + 1));
+
+      let snap;
+      try {
+        snap = await getDocs(query(collection(firestoreDb, 'posts'), ...constraints));
+      } catch (err: any) {
+        const msg = String(err?.message || '').toLowerCase();
+        if (!options.cursor && (String(err?.code || '').includes('failed-precondition') || msg.includes('index'))) {
+          snap = await getDocs(query(collection(firestoreDb, 'posts'), limit(safeSize + 1)));
+        } else {
+          throw err;
+        }
+      }
+
+      const docs = snap.docs;
+      const hasMore = docs.length > safeSize;
+      const slice = hasMore ? docs.slice(0, safeSize) : docs;
+      const mapped = this.mapPostDocs(slice);
+      const lastDoc = slice.length > 0 ? slice[slice.length - 1] : null;
+      const lastCursor =
+        lastDoc
+          ? {
+              updatedAt: String((lastDoc.data() as any)?.updatedAt || (lastDoc.data() as any)?.publishedAt || ''),
+              id: lastDoc.id,
+            }
+          : null;
+
+      return { posts: mapped, hasMore, lastCursor };
+    } catch (error) {
+      this.recordQuotaBackoffIfNeeded(error);
+      handleFirestoreError(error, OperationType.LIST, 'posts_paginated');
+      return { posts: [], hasMore: false, lastCursor: null };
+    }
+  }
+
+  public async loadPublicPostsPage(options: {
+    section?: 'latest' | 'trending' | 'breaking' | 'category' | 'related';
+    category?: string;
+    cursor?: string | null;
+    limit?: number;
+    excludeId?: string;
+  }): Promise<{
+    posts: Post[];
+    nextCursor: string | null;
+    hasMore: boolean;
+  }> {
+    const section = options.section || 'latest';
+    const maxAllowed =
+      section === 'breaking' ? 5 : section === 'trending' ? 6 : section === 'related' ? 6 : section === 'category' ? 10 : 20;
+    const safeLimit = Math.min(maxAllowed, Math.max(1, options.limit || maxAllowed));
+
+    const params = new URLSearchParams();
+    params.set('section', section);
+    params.set('limit', String(safeLimit));
+    if (options.category) params.set('category', options.category);
+    if (options.cursor) params.set('cursor', options.cursor);
+    if (options.excludeId) params.set('excludeId', options.excludeId);
+
+    try {
+      const res = await fetch(`/api/posts?${params.toString()}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (res.status === 429 || res.status === 503) {
+        this.recordQuotaBackoffIfNeeded('429 quota resource_exhausted');
+        return { posts: [], nextCursor: null, hasMore: false };
+      }
+      if (res.ok) {
+        const json: any = await res.json();
+        if (json?.stale || json?.quotaBlocked) {
+          this.recordQuotaBackoffIfNeeded('429 quota resource_exhausted');
+        }
+        if (json?.ok && Array.isArray(json.posts)) {
+          return {
+            posts: json.posts as Post[],
+            nextCursor: json.nextCursor || null,
+            hasMore: Boolean(json.hasMore),
+          };
+        }
+      }
+    } catch {
+      // Fallback below only if /api/posts is unreachable in offline dev and backoff is inactive
+    }
+
+    if (this.isQuotaBackoffActive()) {
+      return { posts: [], nextCursor: null, hasMore: false };
+    }
+
+    try {
+      const constraints: any[] = [where('status', '==', 'published')];
+      if (section === 'breaking') {
+        constraints.push(where('isBreaking', '==', true));
+      } else if (section === 'trending') {
+        constraints.push(where('isTrending', '==', true));
+      } else if ((section === 'category' || section === 'related') && options.category) {
+        constraints.push(where('categories', 'array-contains', options.category));
+      }
+      const decoded = this.decodePostCursor(options.cursor);
+      const orderedConstraints = [
+        ...constraints,
+        orderBy('updatedAt', 'desc'),
+        orderBy(documentId(), 'desc'),
+        ...(decoded ? [startAfter(decoded.updatedAt, decoded.id)] : []),
+        limit(safeLimit + 1),
+      ];
+
+      let snap;
+      try {
+        snap = await getDocs(query(collection(firestoreDb, 'posts'), ...orderedConstraints));
+      } catch (err: any) {
+        const msg = String(err?.message || '').toLowerCase();
+        if (!decoded && (String(err?.code || '').includes('failed-precondition') || msg.includes('index'))) {
+          snap = await getDocs(query(collection(firestoreDb, 'posts'), ...constraints, limit(safeLimit + 1)));
+        } else {
+          throw err;
+        }
+      }
+
+      const docs = snap.docs;
+      const hasMore = docs.length > safeLimit;
+      const slice = hasMore ? docs.slice(0, safeLimit) : docs;
+      const mapped = this.mapPostDocs(slice).filter((p) => !options.excludeId || p.id !== options.excludeId);
+      const lastDoc = slice.length > 0 ? slice[slice.length - 1] : null;
+      const nextCursor =
+        hasMore && lastDoc
+          ? this.encodePostCursor({
+              updatedAt: String((lastDoc.data() as any)?.updatedAt || (lastDoc.data() as any)?.publishedAt || ''),
+              id: lastDoc.id,
+            })
+          : null;
+
+      return { posts: mapped.slice(0, safeLimit), nextCursor, hasMore };
+    } catch (error) {
+      this.recordQuotaBackoffIfNeeded(error);
+      handleFirestoreError(error, OperationType.LIST, `posts_${section}`);
+      return { posts: [], nextCursor: null, hasMore: false };
     }
   }
 
@@ -760,7 +973,10 @@ class FirestoreSyncService {
             });
           }
           if (Array.isArray(feed.posts) && (feed.posts.length > 0 || this.isRemoteConfigInitialized)) {
-            cb.onPostsUpdate(feed.posts as Post[], this.isRemoteConfigInitialized || feed.posts.length > 0);
+            cb.onPostsUpdate(feed.posts as Post[], this.isRemoteConfigInitialized || feed.posts.length > 0, {
+              hasMore: Boolean(feed.postsHasMore),
+              nextCursor: feed.postsNextCursor || null,
+            });
           }
           if (Array.isArray(feed.categories) && (feed.categories.length > 0 || this.isRemoteConfigInitialized)) {
             cb.onCategoriesUpdate(
@@ -794,10 +1010,10 @@ class FirestoreSyncService {
     if (this.isQuotaBackoffActive()) return;
 
     try {
-      const [cfgSnap, postsSnap, catsSnap, pagesSnap, adsSnap, commentsSnap, affSnap] =
+      const [cfgSnap, postsPage, catsSnap, pagesSnap, adsSnap, commentsSnap, affSnap] =
         await Promise.all([
           getDocs(query(collection(firestoreDb, 'config'), limit(5))),
-          getDocs(query(collection(firestoreDb, 'posts'), where('status', '==', 'published'), limit(40))),
+          this.loadPublicPostsPage({ section: 'latest', limit: 20 }),
           getDocs(query(collection(firestoreDb, 'categories'), limit(40))),
           getDocs(query(collection(firestoreDb, 'pages'), where('status', '==', 'published'), limit(25))),
           getDocs(query(collection(firestoreDb, 'ads'), limit(20))),
@@ -820,8 +1036,11 @@ class FirestoreSyncService {
         }
       });
 
-      if (!postsSnap.empty || this.isRemoteConfigInitialized) {
-        cb.onPostsUpdate(this.mapPostDocs(postsSnap.docs), this.isRemoteConfigInitialized || !postsSnap.empty);
+      if (postsPage.posts.length > 0 || this.isRemoteConfigInitialized) {
+        cb.onPostsUpdate(postsPage.posts, this.isRemoteConfigInitialized || postsPage.posts.length > 0, {
+          hasMore: postsPage.hasMore,
+          nextCursor: postsPage.nextCursor,
+        });
       }
       if (!catsSnap.empty || this.isRemoteConfigInitialized) {
         cb.onCategoriesUpdate(
@@ -888,20 +1107,15 @@ class FirestoreSyncService {
       }
     );
 
-    // 2. Posts (bounded to avoid burning 4KiB read units)
-    const postsQuery = query(collection(firestoreDb, 'posts'), limit(120));
-    const unsubPosts = onSnapshot(
-      postsQuery,
-      (snap) => {
-        if (!snap.empty || this.isRemoteConfigInitialized) {
-          cb.onPostsUpdate(this.mapPostDocs(snap.docs), this.isRemoteConfigInitialized || !snap.empty);
-        }
-      },
-      (error) => {
-        this.recordQuotaBackoffIfNeeded(error);
-        handleFirestoreError(error, OperationType.LIST, 'posts');
+    // 2. Posts: one-time paginated getDocs(limit(20)) — NO onSnapshot listener on full posts collection
+    void this.loadAdminPostsPage({ pageSize: 20 }).then((pageRes) => {
+      if (pageRes.posts.length > 0 || this.isRemoteConfigInitialized) {
+        cb.onPostsUpdate(pageRes.posts, this.isRemoteConfigInitialized || pageRes.posts.length > 0, {
+          hasMore: pageRes.hasMore,
+          nextCursor: pageRes.lastCursor ? this.encodePostCursor(pageRes.lastCursor) : null,
+        });
       }
-    );
+    });
 
     // 3. Categories
     const unsubCats = onSnapshot(
@@ -985,7 +1199,6 @@ class FirestoreSyncService {
 
     this.unsubscribers.push(
       unsubConfig,
-      unsubPosts,
       unsubCats,
       unsubPages,
       unsubAds,

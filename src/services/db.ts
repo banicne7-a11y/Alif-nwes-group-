@@ -1396,6 +1396,8 @@ class DatabaseService {
   private listeners = new Set<() => void>();
   private isSyncingPolicyPages = false;
   private remotePostsLoaded = false;
+  private postsHasMore = false;
+  private postsNextCursor: string | null = null;
   private remoteCatsLoaded = false;
   private remoteAffiliateLoaded = false;
   private hasSsrAffiliateSeed = false;
@@ -1507,7 +1509,7 @@ class DatabaseService {
 
   private initRealtimeSync(): void {
     firestoreSync.start({
-      onPostsUpdate: (posts, firestoreInitialized) => {
+      onPostsUpdate: (posts, firestoreInitialized, meta) => {
         const deletedIds = this.pendingSync.deletedPosts;
         const pendingIds = this.pendingSync.posts;
         const existingById = new Map<string, Post>();
@@ -1537,6 +1539,10 @@ class DatabaseService {
           (b.updatedAt || b.publishedAt || '').localeCompare(a.updatedAt || a.publishedAt || '')
         );
         this.state.posts = merged;
+        if (meta) {
+          if (typeof meta.hasMore === 'boolean') this.postsHasMore = meta.hasMore;
+          if (meta.nextCursor !== undefined) this.postsNextCursor = meta.nextCursor;
+        }
         if (firestoreInitialized) this.remotePostsLoaded = true;
         this.save();
       },
@@ -1863,6 +1869,111 @@ class DatabaseService {
   // -------------------------
   // Post Operations
   // -------------------------
+  public getPostsPaginationState(): { hasMore: boolean; nextCursor: string | null } {
+    return {
+      hasMore: this.postsHasMore,
+      nextCursor: this.postsNextCursor,
+    };
+  }
+
+  public async loadMorePublicPosts(category?: string): Promise<{ added: number; hasMore: boolean }> {
+    const isCat = Boolean(category && category !== 'all');
+    const res = await firestoreSync.loadPublicPostsPage({
+      section: isCat ? 'category' : 'latest',
+      category: isCat ? category : undefined,
+      cursor: isCat ? null : this.postsNextCursor,
+      limit: isCat ? 10 : 20,
+    });
+    const existingById = new Map<string, Post>();
+    for (const p of this.state.posts) {
+      existingById.set(p.id, p);
+    }
+    let added = 0;
+    for (const incoming of res.posts) {
+      const prev = existingById.get(incoming.id);
+      if (!prev) {
+        existingById.set(incoming.id, incoming);
+        added++;
+      } else if (
+        !incoming.content &&
+        (!Array.isArray(incoming.blocks) || incoming.blocks.length === 0) &&
+        (prev.content || (Array.isArray(prev.blocks) && prev.blocks.length > 0))
+      ) {
+        existingById.set(incoming.id, { ...incoming, content: prev.content, blocks: prev.blocks });
+      }
+    }
+    if (!isCat) {
+      this.postsHasMore = res.hasMore;
+      this.postsNextCursor = res.nextCursor;
+    }
+    if (added > 0) {
+      this.state.posts = Array.from(existingById.values()).sort((a, b) =>
+        (b.updatedAt || b.publishedAt || '').localeCompare(a.updatedAt || a.publishedAt || '')
+      );
+      this.save();
+    } else {
+      this.notifyListeners();
+    }
+    return { added, hasMore: isCat ? res.hasMore : this.postsHasMore };
+  }
+
+  public async fetchSectionPosts(
+    section: 'breaking' | 'trending' | 'category' | 'related',
+    options: { category?: string; limit?: number; excludeId?: string } = {}
+  ): Promise<Post[]> {
+    const res = await firestoreSync.loadPublicPostsPage({
+      section,
+      category: options.category,
+      limit: options.limit,
+      excludeId: options.excludeId,
+    });
+    if (res.posts.length > 0) {
+      const existingById = new Map<string, Post>();
+      for (const p of this.state.posts) {
+        existingById.set(p.id, p);
+      }
+      let changed = false;
+      for (const incoming of res.posts) {
+        if (!existingById.has(incoming.id)) {
+          existingById.set(incoming.id, incoming);
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.state.posts = Array.from(existingById.values()).sort((a, b) =>
+          (b.updatedAt || b.publishedAt || '').localeCompare(a.updatedAt || a.publishedAt || '')
+        );
+        this.save();
+      }
+    }
+    return res.posts;
+  }
+
+  public async fetchAdminPostsPage(
+    pageSize = 20,
+    cursor?: { updatedAt: string; id: string } | null
+  ): Promise<{
+    posts: Post[];
+    hasMore: boolean;
+    lastCursor: { updatedAt: string; id: string } | null;
+  }> {
+    const res = await firestoreSync.loadAdminPostsPage({ pageSize, cursor });
+    if (res.posts.length > 0) {
+      const existingById = new Map<string, Post>();
+      for (const p of this.state.posts) {
+        existingById.set(p.id, p);
+      }
+      for (const incoming of res.posts) {
+        existingById.set(incoming.id, incoming);
+      }
+      this.state.posts = Array.from(existingById.values()).sort((a, b) =>
+        (b.updatedAt || b.publishedAt || '').localeCompare(a.updatedAt || a.publishedAt || '')
+      );
+      this.save();
+    }
+    return res;
+  }
+
   public mergeHydratedPost(post: Post): void {
     if (!post?.id && !post?.slug) return;
     const idx = this.state.posts.findIndex(
@@ -2072,6 +2183,7 @@ class DatabaseService {
       .then((res) => {
         if (res.ok) {
           this.clearPending('posts', post.id);
+          firestoreSync.invalidatePublicCache();
           this.notifyListeners();
         }
       })
@@ -2111,6 +2223,7 @@ class DatabaseService {
     const res = await firestoreSync.writeDocDetailed('posts', post.id, sanitizePost(post));
     if (res.ok) {
       this.clearPending('posts', post.id);
+      firestoreSync.invalidatePublicCache();
       this.notifyListeners();
     }
     return {
@@ -2134,6 +2247,7 @@ class DatabaseService {
         .then((res) => {
           if (res.ok) {
             this.clearPending('posts', post.id);
+            firestoreSync.invalidatePublicCache();
             this.notifyListeners();
           }
         })
@@ -2148,6 +2262,7 @@ class DatabaseService {
         .then((res) => {
           if (res.ok) {
             this.clearPending('deletedPosts', id);
+            firestoreSync.invalidatePublicCache();
             this.notifyListeners();
           }
         })
@@ -2171,6 +2286,7 @@ class DatabaseService {
       const res = await firestoreSync.writeDocDetailed('posts', post.id, sanitizePost(post));
       if (res.ok) {
         this.clearPending('posts', post.id);
+        firestoreSync.invalidatePublicCache();
         this.notifyListeners();
       }
       return { synced: res.ok, errorMessage: res.message };
@@ -2183,6 +2299,7 @@ class DatabaseService {
       const res = await firestoreSync.deleteRemoteDocDetailed('posts', id);
       if (res.ok) {
         this.clearPending('deletedPosts', id);
+        firestoreSync.invalidatePublicCache();
         this.notifyListeners();
       }
       return { synced: res.ok, errorMessage: res.message };

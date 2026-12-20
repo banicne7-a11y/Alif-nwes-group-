@@ -122,6 +122,10 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
   const [readerTextSize, setReaderTextSize] = useState<'normal' | 'large'>('normal');
   const [scrollProgress, setScrollProgress] = useState(0);
+  const [visiblePostsLimit, setVisiblePostsLimit] = useState(20);
+  const [loadingMorePosts, setLoadingMorePosts] = useState(false);
+  const [hasMorePosts, setHasMorePosts] = useState<boolean>(() => db.getPostsPaginationState().hasMore);
+  const [extraRelatedPosts, setExtraRelatedPosts] = useState<Post[]>([]);
 
   // New comment form state on article page
   const [commentName, setCommentName] = useState('');
@@ -373,6 +377,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
       setSettings({ ...db.getSettings() });
       setFooterConfig({ ...db.getFooterConfig() });
       setCommentsList(db.getComments().filter((c) => c.status === 'approved'));
+      setHasMorePosts(db.getPostsPaginationState().hasMore);
 
       const route = parseCurrentRoute();
       if (route.type === 'affiliate') {
@@ -497,6 +502,73 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
     )
     .slice(0, 4);
   const opinionPost = editionPosts.find((p) => p.isEditorPick) || editionPosts[1] || editionPosts[0];
+
+  const displayedGridPosts = filteredPosts.slice(0, visiblePostsLimit);
+  const canLoadMore =
+    !searchQuery.trim() &&
+    (filteredPosts.length > visiblePostsLimit || (selectedCategory === 'all' && hasMorePosts));
+
+  React.useEffect(() => {
+    setVisiblePostsLimit(20);
+    if (selectedCategory === 'all') return;
+    let cancelled = false;
+    db.fetchSectionPosts('category', { category: selectedCategory, limit: 10 }).then(() => {
+      if (!cancelled) {
+        setPosts(db.getPosts().filter((p) => p.status === 'published'));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCategory, activeCountry]);
+
+  React.useEffect(() => {
+    if (!activeArticle) {
+      setExtraRelatedPosts([]);
+      return;
+    }
+    const activeCats = getPostCategoryList(activeArticle);
+    const localMatches = posts.filter(
+      (p) =>
+        p.id !== activeArticle.id &&
+        doesPostBelongToEdition(p, activeCountry) &&
+        getPostCategoryList(p).some((c) => activeCats.some((ac) => ac.toLowerCase() === c.toLowerCase()))
+    );
+    if (localMatches.length >= 3 || activeCats.length === 0) {
+      setExtraRelatedPosts([]);
+      return;
+    }
+    let cancelled = false;
+    db.fetchSectionPosts('related', {
+      category: activeCats[0],
+      limit: 6,
+      excludeId: activeArticle.id,
+    }).then((fetched) => {
+      if (!cancelled && fetched.length > 0) {
+        setExtraRelatedPosts(fetched.slice(0, 6));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeArticle?.id, activeCountry]);
+
+  const handleLoadMorePosts = async () => {
+    if (loadingMorePosts) return;
+    const nextLimit = visiblePostsLimit + 20;
+    if (filteredPosts.length > visiblePostsLimit) {
+      setVisiblePostsLimit(nextLimit);
+      return;
+    }
+    setLoadingMorePosts(true);
+    try {
+      const res = await db.loadMorePublicPosts(selectedCategory);
+      setHasMorePosts(selectedCategory === 'all' ? res.hasMore : hasMorePosts);
+      setVisiblePostsLimit(nextLimit);
+    } finally {
+      setLoadingMorePosts(false);
+    }
+  };
 
   const handlePostComment = (e: React.FormEvent) => {
     e.preventDefault();
@@ -852,16 +924,20 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   const relatedArticles = activeArticle
     ? (() => {
         const activeCats = getPostCategoryList(activeArticle).map((c) => c.toLowerCase());
-        const storyPool = posts.filter((p) =>
-          p.id !== activeArticle.id && doesPostBelongToEdition(p, activeCountry)
-        );
-        return storyPool
+        const combined = [...posts, ...extraRelatedPosts];
+        const deduped = new Map<string, Post>();
+        for (const p of combined) {
+          if (p.id !== activeArticle.id && doesPostBelongToEdition(p, activeCountry) && !deduped.has(p.id)) {
+            deduped.set(p.id, p);
+          }
+        }
+        return Array.from(deduped.values())
           .sort((a, b) => {
             const aShared = getPostCategoryList(a).filter((c) => activeCats.includes(c.toLowerCase())).length;
             const bShared = getPostCategoryList(b).filter((c) => activeCats.includes(c.toLowerCase())).length;
             return bShared - aShared;
           })
-          .slice(0, 3);
+          .slice(0, 6);
       })()
     : [];
 
@@ -2422,11 +2498,11 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                   Top National & Global Dispatches
                 </h3>
                 <span className="text-xs text-slate-500 font-medium">
-                  {filteredPosts.length} articles displayed
+                  {displayedGridPosts.length} articles displayed
                 </span>
               </div>
 
-              {filteredPosts.length === 0 ? (
+              {displayedGridPosts.length === 0 ? (
                 <div className="p-8 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
                   <p className="font-serif font-bold text-lg text-slate-800 dark:text-white">
                     No {COUNTRY_EDITIONS[activeCountry].label} stories published yet
@@ -2436,47 +2512,61 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {filteredPosts.map((post) => (
-                    <a
-                      key={post.id}
-                      href={getPostPublicPath(post)}
-                      onClick={(e) => {
-                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                          e.preventDefault();
-                          handleOpenArticle(post);
-                        }
-                      }}
-                      className="group cursor-pointer rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900 hover:shadow-md transition-all flex flex-col sm:flex-row"
-                    >
-                      <div className="sm:w-2/5 aspect-16/10 sm:aspect-auto overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0">
-                        <img
-                          src={post.featuredImage}
-                          alt={post.title}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
-                      </div>
-                      <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
-                        <div>
-                          <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 gap-2">
-                            <span className="text-red-600 uppercase truncate">
-                              {getPostCategoryList(post).join(' · ')}
-                            </span>
-                            <span className="shrink-0">{post.publishedAt}</span>
+                <>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {displayedGridPosts.map((post) => (
+                      <a
+                        key={post.id}
+                        href={getPostPublicPath(post)}
+                        onClick={(e) => {
+                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                            e.preventDefault();
+                            handleOpenArticle(post);
+                          }
+                        }}
+                        className="group cursor-pointer rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900 hover:shadow-md transition-all flex flex-col sm:flex-row"
+                      >
+                        <div className="sm:w-2/5 aspect-16/10 sm:aspect-auto overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0">
+                          <img
+                            src={post.featuredImage}
+                            alt={post.title}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        </div>
+                        <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 gap-2">
+                              <span className="text-red-600 uppercase truncate">
+                                {getPostCategoryList(post).join(' · ')}
+                              </span>
+                              <span className="shrink-0">{post.publishedAt}</span>
+                            </div>
+                            <h4 className="font-serif font-bold text-sm sm:text-base leading-snug group-hover:text-red-600 transition-colors line-clamp-2 mt-1">
+                              {post.title}
+                            </h4>
+                            <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed mt-1.5">{post.excerpt}</p>
                           </div>
-                          <h4 className="font-serif font-bold text-sm sm:text-base leading-snug group-hover:text-red-600 transition-colors line-clamp-2 mt-1">
-                            {post.title}
-                          </h4>
-                          <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed mt-1.5">{post.excerpt}</p>
+                          <div className="pt-2 text-[10px] text-slate-400 flex items-center justify-between border-t border-slate-100 dark:border-slate-800 tabular-nums">
+                            <span>By {post.author.name}</span>
+                            <span>{(post.views || 0).toLocaleString()} {(post.views || 0) === 1 ? 'view' : 'views'}</span>
+                          </div>
                         </div>
-                        <div className="pt-2 text-[10px] text-slate-400 flex items-center justify-between border-t border-slate-100 dark:border-slate-800 tabular-nums">
-                          <span>By {post.author.name}</span>
-                          <span>{(post.views || 0).toLocaleString()} {(post.views || 0) === 1 ? 'view' : 'views'}</span>
-                        </div>
-                      </div>
-                    </a>
-                  ))}
-                </div>
+                      </a>
+                    ))}
+                  </div>
+                  {canLoadMore && (
+                    <div className="pt-4 flex justify-center">
+                      <button
+                        type="button"
+                        disabled={loadingMorePosts}
+                        onClick={handleLoadMorePosts}
+                        className="px-6 py-2.5 rounded-xl bg-slate-900 dark:bg-red-600 hover:bg-red-600 dark:hover:bg-red-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer shadow-xs"
+                      >
+                        {loadingMorePosts ? 'Loading...' : 'Load More Articles'}
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 

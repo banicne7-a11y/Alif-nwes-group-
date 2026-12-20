@@ -16,9 +16,15 @@ import {
   resolveSsrRedirect,
   getEntityRedirectIfAny,
   getCanonicalArticlePathIfMismatched,
+  invalidateSsrCache,
 } from './src/services/ssrSeoRenderer';
 import { resolveMediaAsset } from './src/services/mediaServer';
-import { getPublicFeedData, getPublicArticleBySlug } from './src/services/publicFeedServer';
+import {
+  getPublicFeedData,
+  getPublicArticleBySlug,
+  getPublicPostsPage,
+  invalidatePublicFeedCache,
+} from './src/services/publicFeedServer';
 import { fetchGoogleTrendsFeed, runGeminiEditorialAction } from './src/services/trendsAndAiServer';
 import { getEditionFromIsoCountry } from './src/utils/countryEditions';
 
@@ -118,8 +124,8 @@ app.get('/api/public-feed', async (_req, res) => {
     res.setHeader(
       'Cache-Control',
       result.data.stale
-        ? 'public, max-age=120, s-maxage=300, stale-while-revalidate=604800'
-        : 'public, max-age=300, s-maxage=3600, stale-while-revalidate=604800'
+        ? 'public, max-age=60, s-maxage=180, stale-while-revalidate=604800'
+        : 'public, max-age=120, s-maxage=600, stale-while-revalidate=604800'
     );
     return res.status(200).json({ ok: true, ...result.data });
   } catch (err: any) {
@@ -130,6 +136,52 @@ app.get('/api/public-feed', async (_req, res) => {
       error: err?.message || 'Unable to load public feed',
     });
   }
+});
+
+app.get('/api/posts', async (req, res) => {
+  try {
+    const result = await getPublicPostsPage({
+      section: String(req.query?.section || 'latest').trim(),
+      category: String(req.query?.category || '').trim(),
+      cursor: req.query?.cursor ? String(req.query.cursor).trim() : null,
+      excludeId: String(req.query?.excludeId || '').trim(),
+      limit: req.query?.limit ? Number(req.query.limit) : undefined,
+    });
+    if (!result.ok) {
+      res.setHeader('Retry-After', '600');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(503).json({
+        ok: false,
+        quotaBlocked: result.quotaBlocked,
+        error: result.error,
+      });
+    }
+    res.setHeader(
+      'Cache-Control',
+      result.data.stale
+        ? 'public, max-age=60, s-maxage=180, stale-while-revalidate=604800'
+        : 'public, max-age=120, s-maxage=600, stale-while-revalidate=604800'
+    );
+    return res.status(200).json({ ok: true, ...result.data });
+  } catch (err: any) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(503).json({
+      ok: false,
+      quotaBlocked: false,
+      error: err?.message || 'Unable to load posts page',
+    });
+  }
+});
+
+app.post('/api/cache-invalidate', (req, res) => {
+  const authHeader = String(req.headers?.authorization || '');
+  if (!authHeader.startsWith('Bearer ') || authHeader.length < 24) {
+    return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  }
+  invalidatePublicFeedCache();
+  invalidateSsrCache();
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(200).json({ ok: true, clearedAt: new Date().toISOString() });
 });
 
 app.get('/api/article', async (req, res) => {

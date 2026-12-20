@@ -1,9 +1,11 @@
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 
-const FEED_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour fresh in-memory
-const ARTICLE_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours fresh in-memory per slug
+const FEED_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes fresh in-memory
+const ARTICLE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes fresh in-memory per slug
+const SECTION_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes fresh in-memory for section/page queries
 const QUOTA_BACKOFF_MS = 15 * 60 * 1000; // 15 min circuit-breaker on 429
 const MAX_ARTICLE_CACHE_ENTRIES = 120;
+const MAX_SECTION_CACHE_ENTRIES = 80;
 
 const POST_SUMMARY_SELECT_FIELDS = [
   'id',
@@ -90,6 +92,21 @@ export interface PublicFeedPayload {
   comments: Array<Record<string, any>>;
   affiliateProducts: Array<Record<string, any>>;
   generatedAt: string;
+  postsNextCursor?: string | null;
+  postsHasMore?: boolean;
+  stale?: boolean;
+  quotaBlocked?: boolean;
+}
+
+export interface PostsPageCursor {
+  updatedAt: string;
+  id: string;
+}
+
+export interface PublicPostsPageResult {
+  posts: Array<Record<string, any>>;
+  nextCursor: string | null;
+  hasMore: boolean;
   stale?: boolean;
   quotaBlocked?: boolean;
 }
@@ -104,10 +121,44 @@ let inFlightFeedPromise: Promise<{ ok: true; data: PublicFeedPayload } | { ok: f
 let quotaBlockedUntil = 0;
 
 const articleCache = new Map<string, CacheEntry<Record<string, any> | null>>();
+const postsPageCache = new Map<string, CacheEntry<PublicPostsPageResult>>();
 const inFlightArticlePromises = new Map<
   string,
   Promise<{ ok: true; article: Record<string, any> | null; stale?: boolean } | { ok: false; quotaBlocked: boolean; error: string }>
 >();
+
+export function invalidatePublicFeedCache(): void {
+  feedCache = null;
+  articleCache.clear();
+  postsPageCache.clear();
+}
+
+function encodeCursor(cursor: PostsPageCursor): string {
+  try {
+    return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+  } catch {
+    return '';
+  }
+}
+
+function decodeCursor(raw: string | undefined | null): PostsPageCursor | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+    if (parsed && typeof parsed.updatedAt === 'string' && typeof parsed.id === 'string') {
+      return { updatedAt: parsed.updatedAt, id: parsed.id };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function buildPostDocumentRef(docId: string): string {
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  return `projects/${projectId}/databases/${databaseId}/documents/posts/${docId}`;
+}
 
 function isQuotaError(status: number, bodyText: string): boolean {
   return status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(bodyText);
@@ -119,7 +170,7 @@ function tripQuotaBackoff(): void {
 
 async function runStructuredQuery(
   structuredQuery: Record<string, any>
-): Promise<{ ok: true; docs: Array<{ id: string; data: Record<string, any> }> } | { ok: false; quotaBlocked: boolean; error: string }> {
+): Promise<{ ok: true; docs: Array<{ id: string; data: Record<string, any> }> } | { ok: false; quotaBlocked: boolean; indexMissing?: boolean; error: string }> {
   const url = `${getFirestoreBaseUrl()}:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
   const res = await fetch(url, {
     method: 'POST',
@@ -130,10 +181,12 @@ async function runStructuredQuery(
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     const quota = isQuotaError(res.status, errText);
+    const indexMissing = res.status === 400 && /FAILED_PRECONDITION|requires an index|index/i.test(errText);
     if (quota) tripQuotaBackoff();
     return {
       ok: false,
       quotaBlocked: quota,
+      indexMissing,
       error: `Firestore query HTTP ${res.status}`,
     };
   }
@@ -147,6 +200,86 @@ async function runStructuredQuery(
     }));
 
   return { ok: true, docs };
+}
+
+async function runBoundedPublishedPostsQuery(options: {
+  pageSize: number;
+  cursor?: PostsPageCursor | null;
+  extraFilter?: Record<string, any>;
+}): Promise<
+  | { ok: true; docs: Array<{ id: string; data: Record<string, any> }>; hasMore: boolean; nextCursor: string | null }
+  | { ok: false; quotaBlocked: boolean; error: string }
+> {
+  const safeLimit = Math.min(20, Math.max(1, options.pageSize));
+  const fetchLimit = safeLimit + 1;
+  const statusFilter = {
+    fieldFilter: {
+      field: { fieldPath: 'status' },
+      op: 'EQUAL',
+      value: { stringValue: 'published' },
+    },
+  };
+  const where = options.extraFilter
+    ? {
+        compositeFilter: {
+          op: 'AND',
+          filters: [statusFilter, options.extraFilter],
+        },
+      }
+    : statusFilter;
+
+  const primaryQuery: Record<string, any> = {
+    select: {
+      fields: POST_SUMMARY_SELECT_FIELDS.map((fieldPath) => ({ fieldPath })),
+    },
+    from: [{ collectionId: 'posts' }],
+    where,
+    orderBy: [
+      { field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' },
+      { field: { fieldPath: '__name__' }, direction: 'DESCENDING' },
+    ],
+    limit: fetchLimit,
+  };
+
+  if (options.cursor) {
+    primaryQuery.startAt = {
+      before: false,
+      values: [
+        { stringValue: options.cursor.updatedAt },
+        { referenceValue: buildPostDocumentRef(options.cursor.id) },
+      ],
+    };
+  }
+
+  let res = await runStructuredQuery(primaryQuery);
+  if (!res.ok && res.indexMissing && !options.cursor) {
+    // Fallback without composite orderBy if index is not yet created — still strictly bounded by limit()
+    res = await runStructuredQuery({
+      select: {
+        fields: POST_SUMMARY_SELECT_FIELDS.map((fieldPath) => ({ fieldPath })),
+      },
+      from: [{ collectionId: 'posts' }],
+      where,
+      limit: fetchLimit,
+    });
+  }
+
+  if (!res.ok) {
+    return { ok: false, quotaBlocked: res.quotaBlocked, error: res.error };
+  }
+
+  const hasMore = res.docs.length > safeLimit;
+  const slice = hasMore ? res.docs.slice(0, safeLimit) : res.docs;
+  const last = slice.length > 0 ? slice[slice.length - 1] : null;
+  const nextCursor =
+    hasMore && last
+      ? encodeCursor({
+          updatedAt: String(last.data.updatedAt || last.data.publishedAt || ''),
+          id: last.id,
+        })
+      : null;
+
+  return { ok: true, docs: slice, hasMore, nextCursor };
 }
 
 async function listCollectionDocs(
@@ -282,20 +415,7 @@ export async function getPublicFeedData(): Promise<
     try {
       const [cfgRes, postsRes, catsRes, pagesRes, adsRes, commentsRes, affRes] = await Promise.all([
         listCollectionDocs('config', 5),
-        runStructuredQuery({
-          select: {
-            fields: POST_SUMMARY_SELECT_FIELDS.map((fieldPath) => ({ fieldPath })),
-          },
-          from: [{ collectionId: 'posts' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'status' },
-              op: 'EQUAL',
-              value: { stringValue: 'published' },
-            },
-          },
-          limit: 40,
-        }),
+        runBoundedPublishedPostsQuery({ pageSize: 20 }),
         listCollectionDocs('categories', 40),
         runStructuredQuery({
           from: [{ collectionId: 'pages' }],
@@ -420,6 +540,8 @@ export async function getPublicFeedData(): Promise<
         comments,
         affiliateProducts,
         generatedAt: new Date().toISOString(),
+        postsNextCursor: postsRes.ok ? postsRes.nextCursor : feedCache?.data.postsNextCursor ?? null,
+        postsHasMore: postsRes.ok ? postsRes.hasMore : feedCache?.data.postsHasMore ?? false,
         stale: anyQuota ? true : undefined,
         quotaBlocked: anyQuota ? true : undefined,
       };
@@ -539,3 +661,98 @@ export async function getPublicArticleBySlug(rawSlug: string): Promise<
   inFlightArticlePromises.set(slug, fetchPromise);
   return fetchPromise;
 }
+
+export async function getPublicPostsPage(options: {
+  section?: string;
+  category?: string;
+  cursor?: string | null;
+  limit?: number;
+  excludeId?: string;
+}): Promise<
+  | { ok: true; data: PublicPostsPageResult }
+  | { ok: false; quotaBlocked: boolean; error: string }
+> {
+  const section = String(options.section || 'latest').toLowerCase();
+  const category = String(options.category || '').trim();
+  const excludeId = String(options.excludeId || '').trim();
+  const decodedCursor = decodeCursor(options.cursor);
+
+  const requestedLimit = Number(options.limit) || (section === 'breaking' ? 5 : section === 'trending' ? 6 : section === 'related' ? 6 : section === 'category' ? 10 : 20);
+  const maxAllowed =
+    section === 'breaking' ? 5 : section === 'trending' ? 6 : section === 'related' ? 6 : section === 'category' ? 10 : 20;
+  const pageSize = Math.min(maxAllowed, Math.max(1, requestedLimit));
+
+  const cacheKey = `${section}|${category.toLowerCase()}|${options.cursor || ''}|${pageSize}|${excludeId}`;
+  const now = Date.now();
+  const cached = postsPageCache.get(cacheKey);
+  if (cached && now - cached.fetchedAt < SECTION_CACHE_TTL_MS) {
+    return { ok: true, data: cached.data };
+  }
+
+  if (now < quotaBlockedUntil) {
+    if (cached) {
+      return { ok: true, data: { ...cached.data, stale: true, quotaBlocked: true } };
+    }
+    return { ok: false, quotaBlocked: true, error: 'Firestore quota temporarily exhausted' };
+  }
+
+  let extraFilter: Record<string, any> | undefined;
+  if (section === 'breaking') {
+    extraFilter = {
+      fieldFilter: {
+        field: { fieldPath: 'isBreaking' },
+        op: 'EQUAL',
+        value: { booleanValue: true },
+      },
+    };
+  } else if (section === 'trending') {
+    extraFilter = {
+      fieldFilter: {
+        field: { fieldPath: 'isTrending' },
+        op: 'EQUAL',
+        value: { booleanValue: true },
+      },
+    };
+  } else if ((section === 'category' || section === 'related') && category) {
+    extraFilter = {
+      fieldFilter: {
+        field: { fieldPath: 'categories' },
+        op: 'ARRAY_CONTAINS',
+        value: { stringValue: category },
+      },
+    };
+  }
+
+  const res = await runBoundedPublishedPostsQuery({
+    pageSize,
+    cursor: decodedCursor,
+    extraFilter,
+  });
+
+  if (!res.ok) {
+    if (cached) {
+      return { ok: true, data: { ...cached.data, stale: true, quotaBlocked: res.quotaBlocked } };
+    }
+    return { ok: false, quotaBlocked: res.quotaBlocked, error: res.error };
+  }
+
+  const posts = res.docs
+    .map((d) => mapPostObject(d.data, d.id, false))
+    .filter((p) => !excludeId || p.id !== excludeId)
+    .slice(0, pageSize);
+
+  const result: PublicPostsPageResult = {
+    posts,
+    nextCursor: res.nextCursor,
+    hasMore: res.hasMore,
+  };
+
+  if (postsPageCache.size >= MAX_SECTION_CACHE_ENTRIES) {
+    const oldestKey = postsPageCache.keys().next().value;
+    if (oldestKey) postsPageCache.delete(oldestKey);
+  }
+  postsPageCache.set(cacheKey, { data: result, fetchedAt: Date.now() });
+
+  return { ok: true, data: result };
+}
+

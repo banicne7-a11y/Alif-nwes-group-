@@ -464,7 +464,7 @@ const DEFAULT_SITE_CONFIG: SiteSeoConfig = {
 };
 let cachedSiteConfig: { expiresAt: number; value: SiteSeoConfig } | null = null;
 let ssrQuotaBlockedUntil = 0;
-const SSR_CACHE_TTL_MS = 30 * 60 * 1000;
+const SSR_CACHE_TTL_MS = 10 * 60 * 1000;
 const SSR_QUOTA_BACKOFF_MS = 5 * 60 * 1000;
 
 const entityCache = new Map<string, { expiresAt: number; entity: SeoEntity | null }>();
@@ -906,24 +906,52 @@ const POST_CARD_SELECT_FIELDS = [
 let cachedPublishedPostDocs: { expiresAt: number; docs: Array<Record<string, any>> } | null = null;
 let cachedCategoriesDocs: { expiresAt: number; docs: Array<Record<string, any>> } | null = null;
 
+export function invalidateSsrCache(): void {
+  cachedPublishedPostDocs = null;
+  cachedCategoriesDocs = null;
+  countryPostsCache.clear();
+  categoryPostsCache.clear();
+  entityCache.clear();
+}
+
 async function fetchSharedPublishedPostSummaries(): Promise<Array<Record<string, any>>> {
   const now = Date.now();
   if (cachedPublishedPostDocs && now < cachedPublishedPostDocs.expiresAt) {
     return cachedPublishedPostDocs.docs;
   }
   try {
-    const docs = await queryFirestore({
-      from: [{ collectionId: 'posts' }],
-      select: { fields: POST_CARD_SELECT_FIELDS },
-      where: {
-        fieldFilter: {
-          field: { fieldPath: 'status' },
-          op: 'EQUAL',
-          value: { stringValue: 'published' },
+    let docs: Array<Record<string, any>>;
+    try {
+      docs = await queryFirestore({
+        from: [{ collectionId: 'posts' }],
+        select: { fields: POST_CARD_SELECT_FIELDS },
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'published' },
+          },
         },
-      },
-      limit: 40,
-    });
+        orderBy: [
+          { field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' },
+          { field: { fieldPath: '__name__' }, direction: 'DESCENDING' },
+        ],
+        limit: 20,
+      });
+    } catch {
+      docs = await queryFirestore({
+        from: [{ collectionId: 'posts' }],
+        select: { fields: POST_CARD_SELECT_FIELDS },
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'published' },
+          },
+        },
+        limit: 20,
+      });
+    }
     cachedPublishedPostDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
     return docs;
   } catch {

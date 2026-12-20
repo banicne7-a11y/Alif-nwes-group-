@@ -36,6 +36,7 @@ export const PostsView: React.FC<PostsViewProps> = ({
   onOpenPreview,
   initialFilter = 'all',
 }) => {
+  const ADMIN_PAGE_SIZE = 20;
   const [posts, setPosts] = useState<Post[]>(db.getPosts());
   const [statusFilter, setStatusFilter] = useState<PostStatus | 'all'>(initialFilter);
   const [searchQuery, setSearchQuery] = useState('');
@@ -44,16 +45,44 @@ export const PostsView: React.FC<PostsViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkAction, setBulkAction] = useState('');
   const [revisionsModalPost, setRevisionsModalPost] = useState<Post | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [loadingPage, setLoadingPage] = useState(false);
+  const [remoteHasMore, setRemoteHasMore] = useState<boolean>(() => db.getPostsPaginationState().hasMore);
+  const [nextCursor, setNextCursor] = useState<{ updatedAt: string; id: string } | null>(null);
 
   const categories = db.getCategories();
 
   const refreshPosts = () => {
     setPosts([...db.getPosts()]);
+    setRemoteHasMore(db.getPostsPaginationState().hasMore);
   };
 
   React.useEffect(() => {
     return db.subscribe(refreshPosts);
   }, []);
+
+  // Load initial 20-article page on mount via one-time getDocs(limit(20))
+  React.useEffect(() => {
+    let cancelled = false;
+    setLoadingPage(true);
+    db.fetchAdminPostsPage(ADMIN_PAGE_SIZE, null)
+      .then((res) => {
+        if (cancelled) return;
+        setRemoteHasMore(res.hasMore);
+        setNextCursor(res.lastCursor);
+        refreshPosts();
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPage(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, searchQuery, categoryFilter, countryFilter]);
 
   const filteredPosts = posts.filter((post) => {
     const postCats = post.categories && post.categories.length > 0 ? post.categories : [post.category];
@@ -78,9 +107,38 @@ export const PostsView: React.FC<PostsViewProps> = ({
     return true;
   });
 
+  const pageStartIdx = (currentPage - 1) * ADMIN_PAGE_SIZE;
+  const paginatedPosts = filteredPosts.slice(pageStartIdx, pageStartIdx + ADMIN_PAGE_SIZE);
+  const canGoNext = filteredPosts.length > pageStartIdx + ADMIN_PAGE_SIZE || remoteHasMore;
+
+  const handleNextPage = async () => {
+    const nextIdx = currentPage * ADMIN_PAGE_SIZE;
+    if (filteredPosts.length > nextIdx) {
+      setCurrentPage((p) => p + 1);
+      return;
+    }
+    if (!remoteHasMore || loadingPage) return;
+    setLoadingPage(true);
+    try {
+      const res = await db.fetchAdminPostsPage(ADMIN_PAGE_SIZE, nextCursor);
+      setRemoteHasMore(res.hasMore);
+      setNextCursor(res.lastCursor);
+      refreshPosts();
+      if (res.posts.length > 0) {
+        setCurrentPage((p) => p + 1);
+      }
+    } finally {
+      setLoadingPage(false);
+    }
+  };
+
+  const handlePrevPage = () => {
+    setCurrentPage((p) => Math.max(1, p - 1));
+  };
+
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.checked) {
-      setSelectedIds(filteredPosts.map((p) => p.id));
+      setSelectedIds(paginatedPosts.map((p) => p.id));
     } else {
       setSelectedIds([]);
     }
@@ -346,7 +404,7 @@ export const PostsView: React.FC<PostsViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-              {filteredPosts.length === 0 ? (
+              {paginatedPosts.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-12 text-center text-slate-400">
                     <FileText className="w-10 h-10 mx-auto text-slate-300 mb-2" />
@@ -355,7 +413,7 @@ export const PostsView: React.FC<PostsViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredPosts.map((post) => (
+                paginatedPosts.map((post) => (
                   <tr key={post.id} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-3.5 px-4">
                       <input
@@ -557,6 +615,31 @@ export const PostsView: React.FC<PostsViewProps> = ({
               )}
             </tbody>
           </table>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-100 bg-slate-50/50 text-xs text-slate-600">
+          <span>
+            {filteredPosts.length === 0
+              ? 'No articles loaded'
+              : `Showing ${pageStartIdx + 1}–${pageStartIdx + paginatedPosts.length} (Page ${currentPage} · 20 per page)`}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={currentPage <= 1 || loadingPage}
+              onClick={handlePrevPage}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 font-semibold cursor-pointer"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              disabled={!canGoNext || loadingPage}
+              onClick={handleNextPage}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 font-semibold cursor-pointer"
+            >
+              {loadingPage ? 'Loading...' : 'Next'}
+            </button>
+          </div>
         </div>
       </div>
 

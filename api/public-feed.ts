@@ -23,8 +23,8 @@ export default async function handler(_req: any, res: any) {
     res.setHeader(
       'Cache-Control',
       result.data.stale
-        ? 'public, max-age=120, s-maxage=300, stale-while-revalidate=604800'
-        : 'public, max-age=300, s-maxage=3600, stale-while-revalidate=604800'
+        ? 'public, max-age=60, s-maxage=180, stale-while-revalidate=604800'
+        : 'public, max-age=120, s-maxage=600, stale-while-revalidate=604800'
     );
     res.end(JSON.stringify({ ok: true, ...result.data }));
   } catch (err: any) {
