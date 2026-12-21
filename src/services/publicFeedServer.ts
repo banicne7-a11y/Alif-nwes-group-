@@ -210,7 +210,7 @@ async function runBoundedPublishedPostsQuery(options: {
   | { ok: true; docs: Array<{ id: string; data: Record<string, any> }>; hasMore: boolean; nextCursor: string | null }
   | { ok: false; quotaBlocked: boolean; error: string }
 > {
-  const safeLimit = Math.min(20, Math.max(1, options.pageSize));
+  const safeLimit = Math.min(10, Math.max(1, options.pageSize));
   const fetchLimit = safeLimit + 1;
   const statusFilter = {
     fieldFilter: {
@@ -415,8 +415,8 @@ export async function getPublicFeedData(): Promise<
     try {
       const [cfgRes, postsRes, catsRes, pagesRes, adsRes, commentsRes, affRes] = await Promise.all([
         listCollectionDocs('config', 5),
-        runBoundedPublishedPostsQuery({ pageSize: 20 }),
-        listCollectionDocs('categories', 40),
+        runBoundedPublishedPostsQuery({ pageSize: 10 }),
+        listCollectionDocs('categories', 25),
         runStructuredQuery({
           from: [{ collectionId: 'pages' }],
           where: {
@@ -426,9 +426,9 @@ export async function getPublicFeedData(): Promise<
               value: { stringValue: 'published' },
             },
           },
-          limit: 30,
+          limit: 15,
         }),
-        listCollectionDocs('ads', 25),
+        listCollectionDocs('ads', 15),
         runStructuredQuery({
           from: [{ collectionId: 'comments' }],
           where: {
@@ -438,7 +438,7 @@ export async function getPublicFeedData(): Promise<
               value: { stringValue: 'approved' },
             },
           },
-          limit: 30,
+          limit: 20,
         }),
         runStructuredQuery({
           from: [{ collectionId: 'affiliate_products' }],
@@ -449,7 +449,7 @@ export async function getPublicFeedData(): Promise<
               value: { stringValue: 'published' },
             },
           },
-          limit: 40,
+          limit: 20,
         }),
       ]);
 
@@ -677,9 +677,9 @@ export async function getPublicPostsPage(options: {
   const excludeId = String(options.excludeId || '').trim();
   const decodedCursor = decodeCursor(options.cursor);
 
-  const requestedLimit = Number(options.limit) || (section === 'breaking' ? 5 : section === 'trending' ? 6 : section === 'related' ? 6 : section === 'category' ? 10 : 20);
+  const requestedLimit = Number(options.limit) || (section === 'breaking' ? 5 : section === 'trending' ? 6 : section === 'related' ? 6 : 10);
   const maxAllowed =
-    section === 'breaking' ? 5 : section === 'trending' ? 6 : section === 'related' ? 6 : section === 'category' ? 10 : 20;
+    section === 'breaking' ? 5 : section === 'trending' ? 6 : section === 'related' ? 6 : 10;
   const pageSize = Math.min(maxAllowed, Math.max(1, requestedLimit));
 
   const cacheKey = `${section}|${category.toLowerCase()}|${options.cursor || ''}|${pageSize}|${excludeId}`;

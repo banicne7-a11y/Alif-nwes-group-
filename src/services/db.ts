@@ -1882,7 +1882,7 @@ class DatabaseService {
       section: isCat ? 'category' : 'latest',
       category: isCat ? category : undefined,
       cursor: isCat ? null : this.postsNextCursor,
-      limit: isCat ? 10 : 20,
+      limit: 10,
     });
     const existingById = new Map<string, Post>();
     for (const p of this.state.posts) {
@@ -1950,7 +1950,7 @@ class DatabaseService {
   }
 
   public async fetchAdminPostsPage(
-    pageSize = 20,
+    pageSize = 10,
     cursor?: { updatedAt: string; id: string } | null
   ): Promise<{
     posts: Post[];

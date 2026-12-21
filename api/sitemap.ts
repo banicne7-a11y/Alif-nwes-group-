@@ -14,7 +14,7 @@ export default async function handler(req: any, res: any) {
       : await generateStandardSitemapXml(baseUrl);
 
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, s-maxage=7200, stale-while-revalidate=604800');
+    res.setHeader('Cache-Control', 'public, s-maxage=7200, stale-while-revalidate=604800, stale-if-error=604800');
     res.statusCode = 200;
     res.end(xml);
   } catch (err: any) {

@@ -693,7 +693,7 @@ class FirestoreSyncService {
     hasMore: boolean;
     lastCursor: { updatedAt: string; id: string } | null;
   }> {
-    const safeSize = Math.min(20, Math.max(1, options.pageSize || 20));
+    const safeSize = Math.min(10, Math.max(1, options.pageSize || 10));
     if (this.isQuotaBackoffActive()) {
       return { posts: [], hasMore: false, lastCursor: null };
     }
@@ -754,7 +754,7 @@ class FirestoreSyncService {
   }> {
     const section = options.section || 'latest';
     const maxAllowed =
-      section === 'breaking' ? 5 : section === 'trending' ? 6 : section === 'related' ? 6 : section === 'category' ? 10 : 20;
+      section === 'breaking' ? 5 : section === 'trending' ? 6 : section === 'related' ? 6 : 10;
     const safeLimit = Math.min(maxAllowed, Math.max(1, options.limit || maxAllowed));
 
     const params = new URLSearchParams();
@@ -1013,7 +1013,7 @@ class FirestoreSyncService {
       const [cfgSnap, postsPage, catsSnap, pagesSnap, adsSnap, commentsSnap, affSnap] =
         await Promise.all([
           getDocs(query(collection(firestoreDb, 'config'), limit(5))),
-          this.loadPublicPostsPage({ section: 'latest', limit: 20 }),
+          this.loadPublicPostsPage({ section: 'latest', limit: 10 }),
           getDocs(query(collection(firestoreDb, 'categories'), limit(40))),
           getDocs(query(collection(firestoreDb, 'pages'), where('status', '==', 'published'), limit(25))),
           getDocs(query(collection(firestoreDb, 'ads'), limit(20))),
@@ -1107,8 +1107,8 @@ class FirestoreSyncService {
       }
     );
 
-    // 2. Posts: one-time paginated getDocs(limit(20)) — NO onSnapshot listener on full posts collection
-    void this.loadAdminPostsPage({ pageSize: 20 }).then((pageRes) => {
+    // 2. Posts: one-time paginated getDocs(limit(10)) — NO onSnapshot listener on full posts collection
+    void this.loadAdminPostsPage({ pageSize: 10 }).then((pageRes) => {
       if (pageRes.posts.length > 0 || this.isRemoteConfigInitialized) {
         cb.onPostsUpdate(pageRes.posts, this.isRemoteConfigInitialized || pageRes.posts.length > 0, {
           hasMore: pageRes.hasMore,

@@ -28,5 +28,6 @@ export default async function handler(req: any, res: any) {
 
   res.statusCode = 404;
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=3600');
   res.end('Media asset not found');
 }

@@ -122,7 +122,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
   const [readerTextSize, setReaderTextSize] = useState<'normal' | 'large'>('normal');
   const [scrollProgress, setScrollProgress] = useState(0);
-  const [visiblePostsLimit, setVisiblePostsLimit] = useState(20);
+  const [visiblePostsLimit, setVisiblePostsLimit] = useState(10);
   const [loadingMorePosts, setLoadingMorePosts] = useState(false);
   const [hasMorePosts, setHasMorePosts] = useState<boolean>(() => db.getPostsPaginationState().hasMore);
   const [extraRelatedPosts, setExtraRelatedPosts] = useState<Post[]>([]);
@@ -509,7 +509,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
     (filteredPosts.length > visiblePostsLimit || (selectedCategory === 'all' && hasMorePosts));
 
   React.useEffect(() => {
-    setVisiblePostsLimit(20);
+    setVisiblePostsLimit(10);
     if (selectedCategory === 'all') return;
     let cancelled = false;
     db.fetchSectionPosts('category', { category: selectedCategory, limit: 10 }).then(() => {
@@ -555,7 +555,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
   const handleLoadMorePosts = async () => {
     if (loadingMorePosts) return;
-    const nextLimit = visiblePostsLimit + 20;
+    const nextLimit = visiblePostsLimit + 10;
     if (filteredPosts.length > visiblePostsLimit) {
       setVisiblePostsLimit(nextLimit);
       return;

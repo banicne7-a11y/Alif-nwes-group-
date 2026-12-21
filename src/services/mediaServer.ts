@@ -6,12 +6,26 @@ export type ResolvedMediaAsset =
   | { kind: 'not_found' };
 
 const SAFE_MEDIA_ID = /^[a-zA-Z0-9_-]{1,128}$/;
+const NOT_FOUND_TTL_MS = 10 * 60 * 1000;
+const QUOTA_BACKOFF_MS = 10 * 60 * 1000;
+
+const missingMediaCache = new Map<string, number>();
+let mediaQuotaBlockedUntil = 0;
 
 export async function resolveMediaAsset(rawId: string): Promise<ResolvedMediaAsset> {
   const mediaId = String(rawId || '')
     .trim()
     .replace(/\.(?:jpg|jpeg|png|webp|gif)$/i, '');
   if (!SAFE_MEDIA_ID.test(mediaId)) {
+    return { kind: 'not_found' };
+  }
+
+  const now = Date.now();
+  if (now < mediaQuotaBlockedUntil) {
+    return { kind: 'not_found' };
+  }
+  const missingUntil = missingMediaCache.get(mediaId);
+  if (missingUntil && now < missingUntil) {
     return { kind: 'not_found' };
   }
 
@@ -26,12 +40,21 @@ export async function resolveMediaAsset(rawId: string): Promise<ResolvedMediaAss
 
   try {
     const res = await fetch(endpoint);
+    if (res.status === 429) {
+      mediaQuotaBlockedUntil = Date.now() + QUOTA_BACKOFF_MS;
+      return { kind: 'not_found' };
+    }
     if (!res.ok) {
+      if (res.status === 404) {
+        if (missingMediaCache.size > 500) missingMediaCache.clear();
+        missingMediaCache.set(mediaId, Date.now() + NOT_FOUND_TTL_MS);
+      }
       return { kind: 'not_found' };
     }
     const docData: any = await res.json();
     const rawUrl = String(docData?.fields?.url?.stringValue || '').trim();
     if (!rawUrl) {
+      missingMediaCache.set(mediaId, Date.now() + NOT_FOUND_TTL_MS);
       return { kind: 'not_found' };
     }
 

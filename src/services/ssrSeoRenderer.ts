@@ -1171,7 +1171,7 @@ async function fetchPublishedAffiliateProducts(): Promise<
           value: { stringValue: 'published' },
         },
       },
-      limit: 40,
+      limit: 20,
     });
     const items = docs
       .map((f) => {

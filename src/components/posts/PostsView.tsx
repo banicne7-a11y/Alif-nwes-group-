@@ -36,7 +36,7 @@ export const PostsView: React.FC<PostsViewProps> = ({
   onOpenPreview,
   initialFilter = 'all',
 }) => {
-  const ADMIN_PAGE_SIZE = 20;
+  const ADMIN_PAGE_SIZE = 10;
   const [posts, setPosts] = useState<Post[]>(db.getPosts());
   const [statusFilter, setStatusFilter] = useState<PostStatus | 'all'>(initialFilter);
   const [searchQuery, setSearchQuery] = useState('');
@@ -61,7 +61,7 @@ export const PostsView: React.FC<PostsViewProps> = ({
     return db.subscribe(refreshPosts);
   }, []);
 
-  // Load initial 20-article page on mount via one-time getDocs(limit(20))
+  // Load initial 10-article page on mount via one-time getDocs(limit(10))
   React.useEffect(() => {
     let cancelled = false;
     setLoadingPage(true);
@@ -620,7 +620,7 @@ export const PostsView: React.FC<PostsViewProps> = ({
           <span>
             {filteredPosts.length === 0
               ? 'No articles loaded'
-              : `Showing ${pageStartIdx + 1}–${pageStartIdx + paginatedPosts.length} (Page ${currentPage} · 20 per page)`}
+              : `Showing ${pageStartIdx + 1}–${pageStartIdx + paginatedPosts.length} (Page ${currentPage} · 10 per page)`}
           </span>
           <div className="flex items-center gap-2">
             <button

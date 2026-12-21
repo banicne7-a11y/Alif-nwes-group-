@@ -165,15 +165,47 @@ export default async function handler(req: any, res: any) {
       isSearchQuery,
     });
 
+    const hasSsrState = rendered.includes('id="alif-ssr-state"');
+    const isListRoute = type === 'home' || type === 'country' || type === 'category';
+    const routeCacheKey = `${type}|${country || ''}|${slug || ''}`;
+    const lastGoodMap: Map<string, string> =
+      (globalThis as any).__alifLastGoodSsrHtml || ((globalThis as any).__alifLastGoodSsrHtml = new Map<string, string>());
+
+    let outputHtml = rendered;
+    let servingBackup = false;
+    if (hasSsrState) {
+      if (lastGoodMap.size >= 40) {
+        const oldestKey = lastGoodMap.keys().next().value;
+        if (oldestKey) lastGoodMap.delete(oldestKey);
+      }
+      lastGoodMap.set(routeCacheKey, rendered);
+    } else if (isListRoute && lastGoodMap.has(routeCacheKey)) {
+      outputHtml = lastGoodMap.get(routeCacheKey)!;
+      servingBackup = true;
+    }
+
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    if (type === 'home') {
-      res.setHeader('Cache-Control', 'public, s-maxage=1800, stale-while-revalidate=604800');
+    if (isListRoute && !hasSsrState && !servingBackup) {
+      // Do not overwrite Vercel Edge cache for 30-60 minutes with an empty fallback shell during Firestore 429 outages
+      res.setHeader('Cache-Control', 'no-store');
+    } else if (type === 'home') {
+      res.setHeader(
+        'Cache-Control',
+        servingBackup
+          ? 'public, s-maxage=300, stale-while-revalidate=604800, stale-if-error=604800'
+          : 'public, s-maxage=1800, stale-while-revalidate=604800, stale-if-error=604800'
+      );
       res.setHeader('Vary', 'x-vercel-ip-country, user-agent');
     } else {
-      res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=604800');
+      res.setHeader(
+        'Cache-Control',
+        servingBackup
+          ? 'public, s-maxage=300, stale-while-revalidate=604800, stale-if-error=604800'
+          : 'public, s-maxage=3600, stale-while-revalidate=604800, stale-if-error=604800'
+      );
     }
     res.statusCode = 200;
-    res.end(rendered);
+    res.end(outputHtml);
   } catch (err: any) {
     res.statusCode = 500;
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
