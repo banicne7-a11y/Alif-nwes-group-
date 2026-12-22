@@ -15,6 +15,10 @@
   ],
   "rewrites": [
     {
+      "source": "/api/supabase-sync",
+      "destination": "/api/cache-invalidate?mode=supabase"
+    },
+    {
       "source": "/sitemap.xml",
       "destination": "/api/sitemap"
     },
