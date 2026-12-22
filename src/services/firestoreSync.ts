@@ -670,7 +670,11 @@ class FirestoreSyncService {
       });
       if (!res.ok) return false;
       const json: any = await res.json().catch(() => null);
-      return Boolean(json?.ok);
+      const ok = Boolean(json?.ok);
+      if (ok && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('app:supabase-sync-updated'));
+      }
+      return ok;
     } catch {
       return false;
     }
@@ -734,6 +738,9 @@ class FirestoreSyncService {
           body: JSON.stringify({ action: 'mark_synced', items: syncedItems }),
         }).catch(() => {});
         this.invalidatePublicCache();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('app:supabase-sync-updated'));
+        }
       }
     } catch {
       // Non-fatal background sync-back
