@@ -626,6 +626,8 @@ class FirestoreSyncService {
     }
   }
 
+  private isFlushingSupabase = false;
+
   private clearQuotaBackoff(): void {
     if (typeof window === 'undefined') return;
     try {
@@ -636,6 +638,110 @@ class FirestoreSyncService {
     } catch {
       // Ignore storage error
     }
+    if (isFirebaseAdminUser()) {
+      void this.flushPendingSupabaseToFirebase();
+    }
+  }
+
+  private async mirrorMutationToSupabase(
+    action: 'upsert' | 'delete',
+    collectionName: string,
+    docId: string,
+    data: Record<string, any> | undefined,
+    pendingFirebaseSync: boolean
+  ): Promise<boolean> {
+    if (typeof window === 'undefined' || !auth.currentUser) return false;
+    try {
+      const token = await auth.currentUser.getIdToken();
+      if (!token) return false;
+      const res = await fetch('/api/supabase-sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action,
+          collection: collectionName,
+          docId,
+          data: action === 'upsert' ? data : undefined,
+          pendingFirebaseSync,
+        }),
+      });
+      if (!res.ok) return false;
+      const json: any = await res.json().catch(() => null);
+      return Boolean(json?.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  public async flushPendingSupabaseToFirebase(): Promise<number> {
+    if (typeof window === 'undefined' || this.isFlushingSupabase) return 0;
+    if (!isFirebaseAdminUser() || this.isQuotaBackoffActive()) return 0;
+    this.isFlushingSupabase = true;
+    let syncedCount = 0;
+
+    try {
+      const user = auth.currentUser;
+      if (!user) return 0;
+      const token = await user.getIdToken();
+      if (!token) return 0;
+
+      const res = await fetch('/api/supabase-sync?action=pending', {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      });
+      if (!res.ok) return 0;
+      const json: any = await res.json().catch(() => null);
+      if (!json?.ok || !Array.isArray(json.items) || json.items.length === 0) return 0;
+
+      const syncedItems: Array<{ collection: string; docId: string }> = [];
+
+      for (const item of json.items) {
+        if (this.isQuotaBackoffActive()) break;
+        const col = String(item.collection || '').trim();
+        const id = safeId(String(item.docId || ''));
+        if (!col || !id) continue;
+
+        try {
+          if (item.isDeleted) {
+            await withTimeout(deleteDoc(doc(firestoreDb, col, id)), 10000, 'Firebase sync delete timeout');
+          } else {
+            await withTimeout(
+              setDoc(doc(firestoreDb, col, id), item.data || {}),
+              10000,
+              'Firebase sync write timeout'
+            );
+          }
+          syncedItems.push({ collection: col, docId: id });
+          syncedCount++;
+        } catch (err: any) {
+          this.recordQuotaBackoffIfNeeded(err);
+          const msg = String(err?.message || '').toLowerCase();
+          if (String(err?.code || '').includes('resource-exhausted') || msg.includes('quota')) {
+            break;
+          }
+        }
+      }
+
+      if (syncedItems.length > 0) {
+        await fetch('/api/supabase-sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ action: 'mark_synced', items: syncedItems }),
+        }).catch(() => {});
+        this.invalidatePublicCache();
+      }
+    } catch {
+      // Non-fatal background sync-back
+    } finally {
+      this.isFlushingSupabase = false;
+    }
+
+    return syncedCount;
   }
 
   public invalidatePublicCache(): void {
@@ -957,7 +1063,7 @@ class FirestoreSyncService {
         if (feed && feed.ok !== false) {
           if (feed.stale || feed.quotaBlocked) {
             this.recordQuotaBackoffIfNeeded('429 quota resource_exhausted');
-          } else {
+          } else if (feed.source !== 'supabase' && feed.source !== 'cache') {
             this.clearQuotaBackoff();
           }
           if (feed.settings && typeof feed.settings === 'object') {
@@ -1081,6 +1187,9 @@ class FirestoreSyncService {
       return;
     }
     const cb = this.callbacks;
+    if (!this.isQuotaBackoffActive()) {
+      void this.flushPendingSupabaseToFirebase();
+    }
 
     // 1. Config (site_settings & footer_config) - live for admin CMS
     const unsubConfig = onSnapshot(
@@ -1499,6 +1608,9 @@ class FirestoreSyncService {
         12000,
         'Firestore WebChannel write timed out (unavailable)'
       );
+      if (needsAdminAuth) {
+        void this.mirrorMutationToSupabase('upsert', collectionName, cleanId, payload, false);
+      }
       return { ok: true };
     } catch (error: any) {
       const rawCode = String(error?.code || '').toLowerCase();
@@ -1513,6 +1625,9 @@ class FirestoreSyncService {
       if (shouldTryRestFallback) {
         const restRes = await this.writeDocViaRest(collectionName, cleanId, payload);
         if (restRes.ok) {
+          if (needsAdminAuth) {
+            void this.mirrorMutationToSupabase('upsert', collectionName, cleanId, payload, false);
+          }
           return { ok: true };
         }
         try {
@@ -1521,6 +1636,18 @@ class FirestoreSyncService {
           // Error JSON already logged to console via handleFirestoreError
         }
         const classified = this.classifyWriteFailure(restRes.code, restRes.message);
+        if (
+          needsAdminAuth &&
+          (classified.reason === 'quota_exceeded' || classified.reason === 'network_or_quota')
+        ) {
+          const sbSaved = await this.mirrorMutationToSupabase('upsert', collectionName, cleanId, payload, true);
+          if (sbSaved) {
+            return {
+              ok: true,
+              message: 'Firebase লিমিট শেষ—Supabase ব্যাকআপে সেভ হয়েছে, Firebase চালু হলে অটো সিঙ্ক হবে।',
+            };
+          }
+        }
         return { ok: false, ...classified };
       }
 
@@ -1530,6 +1657,18 @@ class FirestoreSyncService {
         // Error JSON already logged to console via handleFirestoreError
       }
       const classified = this.classifyWriteFailure(rawCode, rawMsg);
+      if (
+        needsAdminAuth &&
+        (classified.reason === 'quota_exceeded' || classified.reason === 'network_or_quota')
+      ) {
+        const sbSaved = await this.mirrorMutationToSupabase('upsert', collectionName, cleanId, payload, true);
+        if (sbSaved) {
+          return {
+            ok: true,
+            message: 'Firebase লিমিট শেষ—Supabase ব্যাকআপে সেভ হয়েছে, Firebase চালু হলে অটো সিঙ্ক হবে।',
+          };
+        }
+      }
       return { ok: false, ...classified };
     }
   }
@@ -1568,6 +1707,7 @@ class FirestoreSyncService {
         12000,
         'Firestore WebChannel delete timed out (unavailable)'
       );
+      void this.mirrorMutationToSupabase('delete', collectionName, cleanId, undefined, false);
       return { ok: true };
     } catch (error: any) {
       const rawCode = String(error?.code || '').toLowerCase();
@@ -1576,6 +1716,7 @@ class FirestoreSyncService {
       if (!rawCode.includes('resource-exhausted') && !/quota/i.test(rawMsg)) {
         const restRes = await this.deleteDocViaRest(collectionName, cleanId);
         if (restRes.ok) {
+          void this.mirrorMutationToSupabase('delete', collectionName, cleanId, undefined, false);
           return { ok: true };
         }
         try {
@@ -1584,6 +1725,12 @@ class FirestoreSyncService {
           // Logged via handleFirestoreError
         }
         const classified = this.classifyWriteFailure(restRes.code, restRes.message);
+        if (classified.reason === 'quota_exceeded' || classified.reason === 'network_or_quota') {
+          const sbDeleted = await this.mirrorMutationToSupabase('delete', collectionName, cleanId, undefined, true);
+          if (sbDeleted) {
+            return { ok: true };
+          }
+        }
         return { ok: false, reason: classified.reason, message: classified.message };
       }
 
@@ -1591,6 +1738,10 @@ class FirestoreSyncService {
         handleFirestoreError(error, OperationType.DELETE, path);
       } catch {
         // Logged via handleFirestoreError
+      }
+      const sbDeleted = await this.mirrorMutationToSupabase('delete', collectionName, cleanId, undefined, true);
+      if (sbDeleted) {
+        return { ok: true };
       }
       return {
         ok: false,

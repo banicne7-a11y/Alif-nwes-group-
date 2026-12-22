@@ -74,6 +74,9 @@ async function runFirestoreQuery(structuredQuery: Record<string, any>): Promise<
   });
 
   if (!res.ok) {
+    if (res.status === 429) {
+      sitemapQuotaBlockedUntil = Date.now() + SITEMAP_QUOTA_BACKOFF_MS;
+    }
     throw new Error(`Firestore REST query failed (${res.status})`);
   }
 
@@ -108,8 +111,8 @@ type SitemapDataPayload = {
   siteName: string;
 };
 
-const SITEMAP_CACHE_TTL_MS = 60 * 60 * 1000;
-const SITEMAP_QUOTA_BACKOFF_MS = 10 * 60 * 1000;
+const SITEMAP_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const SITEMAP_QUOTA_BACKOFF_MS = 15 * 60 * 1000;
 let sitemapQuotaBlockedUntil = 0;
 const cachedSitemapByBase = new Map<string, { expiresAt: number; data: SitemapDataPayload }>();
 
@@ -165,11 +168,11 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
             value: { stringValue: 'published' },
           },
         },
-        limit: 200,
+        limit: 100,
       }),
       runFirestoreQuery({
         from: [{ collectionId: 'categories' }],
-        limit: 50,
+        limit: 25,
       }).catch(() => []),
       runFirestoreQuery({
         from: [{ collectionId: 'pages' }],
@@ -183,7 +186,7 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
             value: { stringValue: 'published' },
           },
         },
-        limit: 50,
+        limit: 25,
       }).catch(() => []),
       runFirestoreQuery({
         from: [{ collectionId: 'affiliate_products' }],
@@ -203,7 +206,7 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
             value: { stringValue: 'published' },
           },
         },
-        limit: 100,
+        limit: 25,
       }).catch(() => []),
       fetchPublicSiteSettingsFields().catch(() => undefined),
     ]);

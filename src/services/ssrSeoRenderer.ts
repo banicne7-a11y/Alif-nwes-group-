@@ -936,7 +936,7 @@ async function fetchSharedPublishedPostSummaries(): Promise<Array<Record<string,
           { field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' },
           { field: { fieldPath: '__name__' }, direction: 'DESCENDING' },
         ],
-        limit: 20,
+        limit: 10,
       });
     } catch {
       docs = await queryFirestore({
@@ -949,7 +949,7 @@ async function fetchSharedPublishedPostSummaries(): Promise<Array<Record<string,
             value: { stringValue: 'published' },
           },
         },
-        limit: 20,
+        limit: 10,
       });
     }
     cachedPublishedPostDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
@@ -967,7 +967,7 @@ async function fetchSharedCategoriesDocs(): Promise<Array<Record<string, any>>> 
   try {
     const docs = await queryFirestore({
       from: [{ collectionId: 'categories' }],
-      limit: 40,
+      limit: 25,
     });
     cachedCategoriesDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
     return docs;

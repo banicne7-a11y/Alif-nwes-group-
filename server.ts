@@ -25,6 +25,15 @@ import {
   getPublicPostsPage,
   invalidatePublicFeedCache,
 } from './src/services/publicFeedServer';
+import {
+  fetchPendingSupabaseDocs,
+  isSupabaseConfigured,
+  markSupabaseDocsSynced,
+  sanitizeCollection,
+  sanitizeDocId,
+  upsertSupabaseDocs,
+  verifyAdminBearerToken,
+} from './src/services/supabaseServer';
 import { fetchGoogleTrendsFeed, runGeminiEditorialAction } from './src/services/trendsAndAiServer';
 import { getEditionFromIsoCountry } from './src/utils/countryEditions';
 
@@ -124,8 +133,8 @@ app.get('/api/public-feed', async (_req, res) => {
     res.setHeader(
       'Cache-Control',
       result.data.stale
-        ? 'public, max-age=60, s-maxage=180, stale-while-revalidate=604800'
-        : 'public, max-age=120, s-maxage=600, stale-while-revalidate=604800'
+        ? 'public, max-age=60, s-maxage=180, stale-while-revalidate=604800, stale-if-error=604800'
+        : 'public, max-age=120, s-maxage=600, stale-while-revalidate=604800, stale-if-error=604800'
     );
     return res.status(200).json({ ok: true, ...result.data });
   } catch (err: any) {
@@ -159,8 +168,8 @@ app.get('/api/posts', async (req, res) => {
     res.setHeader(
       'Cache-Control',
       result.data.stale
-        ? 'public, max-age=60, s-maxage=180, stale-while-revalidate=604800'
-        : 'public, max-age=120, s-maxage=600, stale-while-revalidate=604800'
+        ? 'public, max-age=60, s-maxage=180, stale-while-revalidate=604800, stale-if-error=604800'
+        : 'public, max-age=120, s-maxage=600, stale-while-revalidate=604800, stale-if-error=604800'
     );
     return res.status(200).json({ ok: true, ...result.data });
   } catch (err: any) {
@@ -182,6 +191,71 @@ app.post('/api/cache-invalidate', (req, res) => {
   invalidateSsrCache();
   res.setHeader('Cache-Control', 'no-store');
   return res.status(200).json({ ok: true, clearedAt: new Date().toISOString() });
+});
+
+app.all('/api/supabase-sync', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isSupabaseConfigured()) {
+    return res.status(200).json({ ok: false, configured: false, error: 'Supabase env vars not configured' });
+  }
+  const auth = await verifyAdminBearerToken(req.headers?.authorization);
+  if (!auth.ok) {
+    return res.status(401).json({ ok: false, configured: true, error: auth.error });
+  }
+  if (req.method === 'GET') {
+    const action = String(req.query?.action || 'pending').trim();
+    if (action === 'status') {
+      const pending = await fetchPendingSupabaseDocs(50);
+      return res.status(200).json({
+        ok: true,
+        configured: true,
+        pendingCount: pending.ok ? pending.items.length : 0,
+      });
+    }
+    const pending = await fetchPendingSupabaseDocs(40);
+    if (!pending.ok) {
+      return res.status(502).json({ ok: false, configured: true, error: pending.error });
+    }
+    return res.status(200).json({ ok: true, configured: true, items: pending.items });
+  }
+  if (req.method === 'POST') {
+    const body = req.body || {};
+    const action = String(body.action || 'upsert').trim();
+    if (action === 'mark_synced') {
+      const items = Array.isArray(body.items) ? body.items : [];
+      const result = await markSupabaseDocsSynced(items);
+      if (!result.ok) return res.status(502).json({ ok: false, error: result.error });
+      return res.status(200).json({ ok: true, marked: result.count });
+    }
+    if (action === 'upsert' || action === 'delete') {
+      const collection = sanitizeCollection(body.collection);
+      const docId = sanitizeDocId(body.docId);
+      if (!collection || !docId) {
+        return res.status(400).json({ ok: false, error: 'Invalid collection or docId' });
+      }
+      const data =
+        action === 'delete'
+          ? { id: docId, updatedAt: new Date().toISOString() }
+          : body.data && typeof body.data === 'object' && !Array.isArray(body.data)
+          ? body.data
+          : {};
+      const result = await upsertSupabaseDocs([
+        {
+          collection,
+          docId,
+          data,
+          isDeleted: action === 'delete',
+          pendingFirebaseSync: Boolean(body.pendingFirebaseSync),
+        },
+      ]);
+      if (!result.ok) return res.status(502).json({ ok: false, error: result.error });
+      invalidatePublicFeedCache();
+      invalidateSsrCache();
+      return res.status(200).json({ ok: true, configured: true, count: result.count });
+    }
+    return res.status(400).json({ ok: false, error: 'Unknown action' });
+  }
+  return res.status(405).json({ ok: false, error: 'Method not allowed' });
 });
 
 app.get('/api/article', async (req, res) => {
