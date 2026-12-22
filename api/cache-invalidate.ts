@@ -34,9 +34,11 @@ async function handleSupabaseSync(req: any, res: any) {
       res.statusCode = 200;
       res.end(
         JSON.stringify({
-          ok: true,
+          ok: pending.ok,
           configured: true,
+          dbReachable: pending.ok,
           pendingCount: pending.ok ? pending.items.length : 0,
+          ...(pending.ok ? {} : { error: pending.error }),
         })
       );
       return;

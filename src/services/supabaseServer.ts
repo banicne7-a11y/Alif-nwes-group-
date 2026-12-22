@@ -38,12 +38,16 @@ export function isSupabaseConfigured(): boolean {
 }
 
 function getSupabaseHeaders(serviceKey: string, extra?: Record<string, string>): Record<string, string> {
-  return {
+  const isJwt = serviceKey.split('.').length === 3;
+  const headers: Record<string, string> = {
     apikey: serviceKey,
-    Authorization: `Bearer ${serviceKey}`,
     'Content-Type': 'application/json',
     ...extra,
   };
+  if (isJwt) {
+    headers.Authorization = `Bearer ${serviceKey}`;
+  }
+  return headers;
 }
 
 export function sanitizeCollection(raw: unknown): string | null {

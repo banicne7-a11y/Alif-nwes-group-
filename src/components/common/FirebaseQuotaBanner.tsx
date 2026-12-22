@@ -15,13 +15,14 @@ function isQuotaBackoffActive(): boolean {
   }
 }
 
-type SupabaseStatus = 'checking' | 'connected' | 'disconnected';
+type SupabaseStatus = 'checking' | 'connected' | 'disconnected' | 'error';
 
 export const FirebaseQuotaBanner: React.FC = () => {
   const [isFirebaseExhausted, setIsFirebaseExhausted] = useState<boolean>(() =>
     isQuotaBackoffActive()
   );
   const [supabaseStatus, setSupabaseStatus] = useState<SupabaseStatus>('checking');
+  const [supabaseError, setSupabaseError] = useState<string>('');
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [dismissed, setDismissed] = useState(false);
 
@@ -52,11 +53,17 @@ export const FirebaseQuotaBanner: React.FC = () => {
         return;
       }
       const json: any = await res.json().catch(() => null);
-      if (json?.configured && json?.ok) {
+      if (json?.configured && json?.ok && json?.dbReachable !== false) {
         setSupabaseStatus('connected');
+        setSupabaseError('');
         setPendingSyncCount(Math.max(0, Number(json.pendingCount) || 0));
+      } else if (json?.configured && json?.ok === false) {
+        setSupabaseStatus('error');
+        setSupabaseError(String(json.error || 'Supabase query failed'));
+        setPendingSyncCount(0);
       } else {
         setSupabaseStatus('disconnected');
+        setSupabaseError('');
         setPendingSyncCount(0);
       }
     } catch {
@@ -141,9 +148,9 @@ export const FirebaseQuotaBanner: React.FC = () => {
 
   const firebaseActive = !isFirebaseExhausted;
   const supabaseActive = supabaseStatus === 'connected';
+  const supabaseHasError = supabaseStatus === 'error';
   const isCheckingSupabase = supabaseStatus === 'checking';
 
-  // Wait briefly only if Firebase is healthy and Supabase check is still in flight
   const showBoth = firebaseActive && supabaseActive;
   const showSupabaseOnly = !firebaseActive && supabaseActive;
   const showFirebaseOnly = firebaseActive && !supabaseActive;
@@ -166,17 +173,23 @@ export const FirebaseQuotaBanner: React.FC = () => {
     message =
       'ফায়ারবেস ফ্রি লিমিট শেষ — এখন Supabase দিয়ে চলছে (দুপুর ২টার পর ফায়ারবেস ফিরলে অটোমেটিক সিঙ্ক হবে)।';
   } else if (showFirebaseOnly) {
-    containerClass = 'bg-sky-600 text-white border-sky-700';
-    closeHoverClass = 'hover:bg-sky-700/80';
+    containerClass = supabaseHasError
+      ? 'bg-sky-700 text-white border-sky-800'
+      : 'bg-sky-600 text-white border-sky-700';
+    closeHoverClass = 'hover:bg-sky-800/80';
     activeLabel = 'Firebase';
     message = isCheckingSupabase
       ? 'ফায়ারবেস চালু আছে — Supabase স্ট্যাটাস যাচাই হচ্ছে...'
+      : supabaseHasError
+      ? `ফায়ারবেস চালু আছে, কিন্তু Supabase-এ সমস্যা (${supabaseError})।`
       : 'ফায়ারবেস চালু আছে।';
   } else {
     isWarning = true;
     activeLabel = 'ক্যাশ মোড';
     message = isCheckingSupabase
       ? 'ফায়ারবেস লিমিট শেষ — Supabase কানেকশন যাচাই হচ্ছে...'
+      : supabaseHasError
+      ? `ফায়ারবেস লিমিট শেষ এবং Supabase-এ সমস্যা (${supabaseError})।`
       : 'আজকের ফ্রি দৈনিক কোটা পূর্ণ হওয়ায় ক্যাশ থেকে তথ্য দেখানো হচ্ছে (প্রতিদিন দুপুর ২টার পর লিমিট রিসেট হয়)।';
   }
 

@@ -877,6 +877,15 @@ export async function getPublicPostsPage(options: {
 async function tryBuildSupabaseFeed(): Promise<PublicFeedPayload | null> {
   const sb = await fetchSupabasePublicFeedRaw();
   if (!sb.ok) return null;
+  if (
+    sb.postRows.length === 0 &&
+    sb.cfgRows.length === 0 &&
+    sb.catRows.length === 0 &&
+    sb.pageRows.length === 0 &&
+    sb.affRows.length === 0
+  ) {
+    return null;
+  }
 
   let settings: Record<string, any> | null = null;
   let footerConfig: Record<string, any> | null = null;
