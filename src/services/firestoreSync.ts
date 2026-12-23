@@ -627,6 +627,8 @@ class FirestoreSyncService {
   }
 
   private isFlushingSupabase = false;
+  private adminPostsIndexMissing = false;
+  private publicPostsIndexMissing = false;
 
   private clearQuotaBackoff(): void {
     if (typeof window === 'undefined') return;
@@ -822,14 +824,19 @@ class FirestoreSyncService {
       constraints.push(limit(safeSize + 1));
 
       let snap;
-      try {
-        snap = await getDocs(query(collection(firestoreDb, 'posts'), ...constraints));
-      } catch (err: any) {
-        const msg = String(err?.message || '').toLowerCase();
-        if (!options.cursor && (String(err?.code || '').includes('failed-precondition') || msg.includes('index'))) {
-          snap = await getDocs(query(collection(firestoreDb, 'posts'), limit(safeSize + 1)));
-        } else {
-          throw err;
+      if (this.adminPostsIndexMissing && !options.cursor) {
+        snap = await getDocs(query(collection(firestoreDb, 'posts'), limit(safeSize + 1)));
+      } else {
+        try {
+          snap = await getDocs(query(collection(firestoreDb, 'posts'), ...constraints));
+        } catch (err: any) {
+          const msg = String(err?.message || '').toLowerCase();
+          if (!options.cursor && (String(err?.code || '').includes('failed-precondition') || msg.includes('index'))) {
+            this.adminPostsIndexMissing = true;
+            snap = await getDocs(query(collection(firestoreDb, 'posts'), limit(safeSize + 1)));
+          } else {
+            throw err;
+          }
         }
       }
 
@@ -898,6 +905,8 @@ class FirestoreSyncService {
           };
         }
       }
+      // Server responded (avoid hammering Firestore directly from browsers when API returns an error/empty state)
+      return { posts: [], nextCursor: null, hasMore: false };
     } catch {
       // Fallback below only if /api/posts is unreachable in offline dev and backoff is inactive
     }
@@ -925,14 +934,19 @@ class FirestoreSyncService {
       ];
 
       let snap;
-      try {
-        snap = await getDocs(query(collection(firestoreDb, 'posts'), ...orderedConstraints));
-      } catch (err: any) {
-        const msg = String(err?.message || '').toLowerCase();
-        if (!decoded && (String(err?.code || '').includes('failed-precondition') || msg.includes('index'))) {
-          snap = await getDocs(query(collection(firestoreDb, 'posts'), ...constraints, limit(safeLimit + 1)));
-        } else {
-          throw err;
+      if (this.publicPostsIndexMissing && !decoded) {
+        snap = await getDocs(query(collection(firestoreDb, 'posts'), ...constraints, limit(safeLimit + 1)));
+      } else {
+        try {
+          snap = await getDocs(query(collection(firestoreDb, 'posts'), ...orderedConstraints));
+        } catch (err: any) {
+          const msg = String(err?.message || '').toLowerCase();
+          if (!decoded && (String(err?.code || '').includes('failed-precondition') || msg.includes('index'))) {
+            this.publicPostsIndexMissing = true;
+            snap = await getDocs(query(collection(firestoreDb, 'posts'), ...constraints, limit(safeLimit + 1)));
+          } else {
+            throw err;
+          }
         }
       }
 
@@ -1116,6 +1130,8 @@ class FirestoreSyncService {
           return;
         }
       }
+      // Server responded — do not burst 7 parallel direct Firestore queries from public browsers
+      return;
     } catch {
       // Only fall back to direct Firestore SDK below if endpoint is missing/unreachable in offline dev
     }
@@ -1235,7 +1251,7 @@ class FirestoreSyncService {
 
     // 3. Categories
     const unsubCats = onSnapshot(
-      query(collection(firestoreDb, 'categories'), limit(50)),
+      query(collection(firestoreDb, 'categories'), limit(30)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onCategoriesUpdate(
@@ -1252,7 +1268,7 @@ class FirestoreSyncService {
 
     // 4. Pages
     const unsubPages = onSnapshot(
-      query(collection(firestoreDb, 'pages'), limit(50)),
+      query(collection(firestoreDb, 'pages'), limit(30)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onPagesUpdate(
@@ -1269,7 +1285,7 @@ class FirestoreSyncService {
 
     // 5. Ads
     const unsubAds = onSnapshot(
-      query(collection(firestoreDb, 'ads'), limit(40)),
+      query(collection(firestoreDb, 'ads'), limit(20)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onAdsUpdate(
@@ -1286,7 +1302,7 @@ class FirestoreSyncService {
 
     // 6. Comments
     const unsubComments = onSnapshot(
-      query(collection(firestoreDb, 'comments'), limit(100)),
+      query(collection(firestoreDb, 'comments'), limit(20)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onCommentsUpdate(
@@ -1303,7 +1319,7 @@ class FirestoreSyncService {
 
     // 7. Affiliate Products
     const unsubAffiliate = onSnapshot(
-      query(collection(firestoreDb, 'affiliate_products'), limit(80)),
+      query(collection(firestoreDb, 'affiliate_products'), limit(30)),
       (snap) => {
         cb.onAffiliateProductsUpdate(this.mapAffiliateDocs(snap.docs), true);
       },
@@ -1328,7 +1344,7 @@ class FirestoreSyncService {
     const cb = this.callbacks;
 
     const unsubTags = onSnapshot(
-      query(collection(firestoreDb, 'tags'), limit(100)),
+      query(collection(firestoreDb, 'tags'), limit(40)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onTagsUpdate(
@@ -1343,9 +1359,9 @@ class FirestoreSyncService {
       }
     );
 
-    // Base64 media docs can be up to 450KB each (~100 Enterprise read units per doc), so keep initial limit tight
+    // Base64 media docs can be up to 450KB each (~113 Enterprise read units per doc), so keep live listener very tight
     const unsubMedia = onSnapshot(
-      query(collection(firestoreDb, 'media'), limit(10)),
+      query(collection(firestoreDb, 'media'), limit(3)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onMediaUpdate(
@@ -1361,7 +1377,7 @@ class FirestoreSyncService {
     );
 
     const unsubUsers = onSnapshot(
-      query(collection(firestoreDb, 'users'), limit(50)),
+      query(collection(firestoreDb, 'users'), limit(20)),
       (snap) => {
         if (!snap.empty) cb.onUsersUpdate(snap.docs.map((d) => d.data() as User));
       },
@@ -1372,7 +1388,7 @@ class FirestoreSyncService {
     );
 
     const unsubSubs = onSnapshot(
-      query(collection(firestoreDb, 'subscribers'), limit(100)),
+      query(collection(firestoreDb, 'subscribers'), limit(30)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onSubscribersUpdate(snap.docs.map((d) => d.data() as NewsletterSubscriber));
@@ -1385,7 +1401,7 @@ class FirestoreSyncService {
     );
 
     const unsubCampaigns = onSnapshot(
-      query(collection(firestoreDb, 'campaigns'), limit(50)),
+      query(collection(firestoreDb, 'campaigns'), limit(20)),
       (snap) => {
         if (!snap.empty || this.isRemoteConfigInitialized) {
           cb.onCampaignsUpdate(snap.docs.map((d) => d.data() as NewsletterCampaign));
@@ -1398,7 +1414,7 @@ class FirestoreSyncService {
     );
 
     const unsubLogs = onSnapshot(
-      query(collection(firestoreDb, 'logs'), limit(50)),
+      query(collection(firestoreDb, 'logs'), limit(20)),
       (snap) => {
         if (!snap.empty) {
           const logs = snap.docs.map((d) => d.data() as ActivityLog);

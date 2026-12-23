@@ -158,11 +158,30 @@ export async function upsertSupabaseDocs(
       }
     );
     if (!res.ok) {
-      return { ok: false, error: `Supabase upsert HTTP ${res.status}` };
+      const detail = await formatSupabaseHttpError(res);
+      return { ok: false, error: `Supabase upsert HTTP ${res.status}${detail}` };
     }
     return { ok: true, count: rows.length };
   } catch (err: any) {
     return { ok: false, error: err?.message || 'Supabase upsert failed' };
+  }
+}
+
+async function formatSupabaseHttpError(res: Response): Promise<string> {
+  try {
+    const text = (await res.text()).slice(0, 400);
+    if (!text) return '';
+    try {
+      const json: any = JSON.parse(text);
+      const code = typeof json?.code === 'string' ? json.code.trim() : '';
+      const msg = typeof json?.message === 'string' ? json.message.replace(/\s+/g, ' ').trim().slice(0, 110) : '';
+      const parts = [code, msg].filter(Boolean);
+      return parts.length > 0 ? `: ${parts.join(' - ')}` : '';
+    } catch {
+      return `: ${text.replace(/\s+/g, ' ').trim().slice(0, 110)}`;
+    }
+  } catch {
+    return '';
   }
 }
 
@@ -217,7 +236,8 @@ export async function fetchPendingSupabaseDocs(
       headers: getSupabaseHeaders(cfg.serviceKey),
     });
     if (!res.ok) {
-      return { ok: false, error: `Supabase pending query HTTP ${res.status}` };
+      const detail = await formatSupabaseHttpError(res);
+      return { ok: false, error: `Supabase pending query HTTP ${res.status}${detail}` };
     }
     const rows: any[] = await res.json();
     const items = (Array.isArray(rows) ? rows : []).map((r) => ({
@@ -381,3 +401,121 @@ export async function fetchSupabaseArticleRaw(
   if (!byId.ok) return byId;
   return { ok: true, row: byId.rows[0] || null };
 }
+
+export async function fetchSupabaseDocById(
+  collection: string,
+  docId: string
+): Promise<{ ok: true; row: RawSupabaseRow | null } | { ok: false; error: string }> {
+  if (!isSupabaseConfigured()) return { ok: false, error: 'Supabase not configured' };
+  const safeCol = sanitizeCollection(collection);
+  const safeId = sanitizeDocId(docId);
+  if (!safeCol || !safeId) return { ok: false, error: 'Invalid collection or docId' };
+
+  const res = await querySupabaseCollection(safeCol, `doc_id=eq.${encodeURIComponent(safeId)}&limit=1`);
+  if (!res.ok) return res;
+  return { ok: true, row: res.rows[0] || null };
+}
+
+export async function fetchSupabasePageBySlug(
+  slug: string
+): Promise<{ ok: true; row: RawSupabaseRow | null } | { ok: false; error: string }> {
+  if (!isSupabaseConfigured()) return { ok: false, error: 'Supabase not configured' };
+  const bySlug = await querySupabaseCollection(
+    'pages',
+    `slug=eq.${encodeURIComponent(slug)}&status=eq.published&limit=1`
+  );
+  if (!bySlug.ok) return bySlug;
+  if (bySlug.rows.length > 0) return { ok: true, row: bySlug.rows[0] };
+  const byId = await querySupabaseCollection(
+    'pages',
+    `doc_id=eq.${encodeURIComponent(slug)}&status=eq.published&limit=1`
+  );
+  if (!byId.ok) return byId;
+  return { ok: true, row: byId.rows[0] || null };
+}
+
+export async function fetchSupabaseCollectionList(
+  collection: string,
+  params: string
+): Promise<{ ok: true; rows: RawSupabaseRow[] } | { ok: false; error: string }> {
+  if (!isSupabaseConfigured()) return { ok: false, error: 'Supabase not configured' };
+  const safeCol = sanitizeCollection(collection);
+  if (!safeCol) return { ok: false, error: 'Invalid collection' };
+  return querySupabaseCollection(safeCol, params);
+}
+
+export async function fetchSupabaseSitemapRaw(): Promise<
+  | {
+      ok: true;
+      postRows: RawSupabaseRow[];
+      catRows: RawSupabaseRow[];
+      pageRows: RawSupabaseRow[];
+      affRows: RawSupabaseRow[];
+      settingsRow: RawSupabaseRow | null;
+    }
+  | { ok: false; error: string }
+> {
+  if (!isSupabaseConfigured()) return { ok: false, error: 'Supabase not configured' };
+  const [postsRes, catsRes, pagesRes, affRes, settingsRes] = await Promise.all([
+    querySupabaseCollection('posts', 'status=eq.published&order=updated_at.desc&limit=500'),
+    querySupabaseCollection('categories', 'limit=100'),
+    querySupabaseCollection('pages', 'status=eq.published&limit=100'),
+    querySupabaseCollection('affiliate_products', 'status=eq.published&limit=200'),
+    querySupabaseCollection('config', 'doc_id=eq.site_settings&limit=1'),
+  ]);
+
+  if (!postsRes.ok && !settingsRes.ok) {
+    return { ok: false, error: postsRes.ok ? settingsRes.error : postsRes.error };
+  }
+
+  return {
+    ok: true,
+    postRows: postsRes.ok ? postsRes.rows : [],
+    catRows: catsRes.ok ? catsRes.rows : [],
+    pageRows: pagesRes.ok ? pagesRes.rows : [],
+    affRows: affRes.ok ? affRes.rows : [],
+    settingsRow: settingsRes.ok && settingsRes.rows[0] ? settingsRes.rows[0] : null,
+  };
+}
+
+async function fetchExactCount(queryParams: string): Promise<number | null> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) return null;
+  try {
+    const res = await fetch(`${cfg.url}/rest/v1/alif_documents?select=doc_id&${queryParams}&limit=1`, {
+      method: 'HEAD',
+      headers: getSupabaseHeaders(cfg.serviceKey, { Prefer: 'count=exact' }),
+    });
+    if (!res.ok && res.status !== 206) return null;
+    const contentRange = res.headers.get('content-range') || '';
+    const match = contentRange.match(/\/(\d+)$/);
+    return match ? Number(match[1]) : 0;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchSupabaseAllCounts(): Promise<
+  { ok: true; counts: Record<string, number> } | { ok: false; error: string }
+> {
+  if (!isSupabaseConfigured()) return { ok: false, error: 'Supabase not configured' };
+  const collections = Array.from(ALLOWED_COLLECTIONS);
+  const entries = await Promise.all(
+    collections.map(async (col) => {
+      const n = await fetchExactCount(`collection=eq.${encodeURIComponent(col)}&is_deleted=eq.false`);
+      return [col, n ?? -1] as const;
+    })
+  );
+  const publishedPosts = await fetchExactCount(
+    'collection=eq.posts&is_deleted=eq.false&status=eq.published'
+  );
+  const counts: Record<string, number> = {};
+  for (const [k, v] of entries) {
+    counts[k] = v;
+  }
+  if (publishedPosts !== null) {
+    counts.posts_published = publishedPosts;
+  }
+  return { ok: true, counts };
+}
+

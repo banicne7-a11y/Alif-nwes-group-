@@ -114,7 +114,7 @@ export default async function handler(req: any, res: any) {
         if (edition) {
           res.statusCode = 307;
           res.setHeader('Location', `/${edition}`);
-          res.setHeader('Vary', 'x-vercel-ip-country, user-agent');
+          res.setHeader('Vary', 'x-vercel-ip-country');
           res.setHeader('Cache-Control', 'no-store');
           res.end();
           return;
@@ -195,7 +195,7 @@ export default async function handler(req: any, res: any) {
           ? 'public, s-maxage=300, stale-while-revalidate=604800, stale-if-error=604800'
           : 'public, s-maxage=1800, stale-while-revalidate=604800, stale-if-error=604800'
       );
-      res.setHeader('Vary', 'x-vercel-ip-country, user-agent');
+      res.setHeader('Vary', 'x-vercel-ip-country');
     } else {
       res.setHeader(
         'Cache-Control',

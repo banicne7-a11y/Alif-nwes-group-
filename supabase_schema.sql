@@ -47,3 +47,5 @@ create index if not exists idx_alif_docs_pending_firebase
 
 -- Lock down table: only server-side service_role / secret key can access it.
 alter table public.alif_documents enable row level security;
+grant usage on schema public to service_role;
+grant all on table public.alif_documents to service_role;

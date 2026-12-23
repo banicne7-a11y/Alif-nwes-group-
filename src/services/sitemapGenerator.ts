@@ -1,5 +1,30 @@
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 import { getAffiliateProductPath } from '../utils/affiliateUrl.js';
+import {
+  fetchSupabaseDocById,
+  fetchSupabaseSitemapRaw,
+  isSupabaseConfigured,
+} from './supabaseServer.js';
+
+function jsValToFs(val: any): Record<string, any> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) return { arrayValue: { values: val.map((x) => jsValToFs(x)) } };
+  if (typeof val === 'object') return { mapValue: { fields: objToFsFields(val) } };
+  return { stringValue: String(val) };
+}
+
+function objToFsFields(obj: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v !== undefined) out[k] = jsValToFs(v);
+  }
+  return out;
+}
 
 interface SitemapUrlItem {
   loc: string;
@@ -87,6 +112,15 @@ async function runFirestoreQuery(structuredQuery: Record<string, any>): Promise<
 }
 
 async function fetchPublicSiteSettingsFields(): Promise<Record<string, any> | undefined> {
+  if (isSupabaseConfigured()) {
+    const sb = await fetchSupabaseDocById('config', 'site_settings');
+    if (sb.ok && sb.row?.data) {
+      return objToFsFields(sb.row.data);
+    }
+  }
+  if (Date.now() < sitemapQuotaBlockedUntil) {
+    return undefined;
+  }
   const projectId = firebaseConfig.projectId;
   const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
   const apiKey = firebaseConfig.apiKey;
@@ -136,15 +170,29 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
 
   const today = new Date().toISOString().slice(0, 10);
 
-  let postFields: Array<Record<string, any>>;
-  let catFields: Array<Record<string, any>>;
-  let pageFields: Array<Record<string, any>>;
-  let affiliateFields: Array<Record<string, any>>;
+  let postFields: Array<Record<string, any>> = [];
+  let catFields: Array<Record<string, any>> = [];
+  let pageFields: Array<Record<string, any>> = [];
+  let affiliateFields: Array<Record<string, any>> = [];
   let settingsFields: Record<string, any> | undefined;
+  let loadedFromSupabase = false;
 
-  try {
-    [postFields, catFields, pageFields, affiliateFields, settingsFields] = await Promise.all([
-      runFirestoreQuery({
+  if (isSupabaseConfigured()) {
+    const sb = await fetchSupabaseSitemapRaw();
+    if (sb.ok && (sb.postRows.length > 0 || sb.pageRows.length > 0 || sb.affRows.length > 0)) {
+      postFields = sb.postRows.map((r) => objToFsFields(r.data || {}));
+      catFields = sb.catRows.map((r) => objToFsFields(r.data || {}));
+      pageFields = sb.pageRows.map((r) => objToFsFields(r.data || {}));
+      affiliateFields = sb.affRows.map((r) => objToFsFields(r.data || {}));
+      settingsFields = sb.settingsRow?.data ? objToFsFields(sb.settingsRow.data) : undefined;
+      loadedFromSupabase = true;
+    }
+  }
+
+  if (!loadedFromSupabase) {
+    try {
+      [postFields, catFields, pageFields, affiliateFields, settingsFields] = await Promise.all([
+        runFirestoreQuery({
         from: [{ collectionId: 'posts' }],
         select: {
           fields: [
@@ -208,17 +256,18 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
         },
         limit: 25,
       }).catch(() => []),
-      fetchPublicSiteSettingsFields().catch(() => undefined),
-    ]);
-  } catch (err: any) {
-    if (String(err?.message || '').includes('429')) {
-      sitemapQuotaBlockedUntil = now + SITEMAP_QUOTA_BACKOFF_MS;
+        fetchPublicSiteSettingsFields().catch(() => undefined),
+      ]);
+    } catch (err: any) {
+      if (String(err?.message || '').includes('429')) {
+        sitemapQuotaBlockedUntil = now + SITEMAP_QUOTA_BACKOFF_MS;
+      }
+      if (cached) {
+        cached.expiresAt = now + SITEMAP_QUOTA_BACKOFF_MS;
+        return cached.data;
+      }
+      throw err;
     }
-    if (cached) {
-      cached.expiresAt = now + SITEMAP_QUOTA_BACKOFF_MS;
-      return cached.data;
-    }
-    throw err;
   }
 
   const rankSeoFields = settingsFields?.rankSeo?.mapValue?.fields;
@@ -537,19 +586,11 @@ export async function generateAdsTxt(): Promise<string> {
     return cachedAdsTxt.value;
   }
 
-  const projectId = firebaseConfig.projectId;
-  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const apiKey = firebaseConfig.apiKey;
-  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/config/site_settings?key=${encodeURIComponent(apiKey)}`;
-
   let clientId = '';
   try {
-    const res = await fetch(endpoint);
-    if (!res.ok) {
-      if (cachedAdsTxt) return cachedAdsTxt.value;
-    } else {
-      const docData: any = await res.json();
-      clientId = readStringField(docData?.fields, 'adsenseClientId').trim();
+    const sbFields = await fetchPublicSiteSettingsFields();
+    if (sbFields) {
+      clientId = readStringField(sbFields, 'adsenseClientId').trim();
     }
   } catch {
     if (cachedAdsTxt) return cachedAdsTxt.value;

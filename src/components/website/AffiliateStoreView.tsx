@@ -44,62 +44,15 @@ function readRestBool(fields: Record<string, any> | undefined, key: string): boo
 
 async function fetchPublishedAffiliatesViaRest(): Promise<AffiliateProduct[]> {
   try {
-    const projectId = firebaseConfig.projectId;
-    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-    const apiKey = firebaseConfig.apiKey;
-    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      projectId
-    )}/databases/${encodeURIComponent(databaseId)}/documents:runQuery?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'affiliate_products' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'status' },
-              op: 'EQUAL',
-              value: { stringValue: 'published' },
-            },
-          },
-          limit: 60,
-        },
-      }),
+    const res = await fetch('/api/public-feed', {
+      headers: { Accept: 'application/json' },
     });
     if (!res.ok) return [];
-    const rows: any[] = await res.json();
-    return rows
-      .filter((r) => r && r.document && r.document.fields)
-      .map((r) => {
-        const f = r.document.fields as Record<string, any>;
-        const ratingNum = readRestNum(f, 'rating');
-        const reviewNum = readRestNum(f, 'reviewCount');
-        const docName: string = String(r.document.name || '');
-        const fallbackId = docName.split('/').pop() || '';
-        return {
-          id: readRestStr(f, 'id') || fallbackId,
-          title: readRestStr(f, 'title') || 'Amazon Product',
-          description: readRestStr(f, 'description'),
-          amazonUrl: readRestStr(f, 'amazonUrl'),
-          imageUrl: readRestStr(f, 'imageUrl'),
-          category: readRestStr(f, 'category') || 'Recommended Gear',
-          brand: readRestStr(f, 'brand'),
-          price: readRestStr(f, 'price'),
-          originalPrice: readRestStr(f, 'originalPrice'),
-          badgeText: readRestStr(f, 'badgeText'),
-          asin: readRestStr(f, 'asin'),
-          rating: ratingNum > 0 ? Math.min(5, ratingNum) : undefined,
-          reviewCount: reviewNum > 0 ? Math.round(reviewNum) : undefined,
-          isFeatured: readRestBool(f, 'isFeatured'),
-          status: 'published' as const,
-          clicks: Math.max(0, Math.round(readRestNum(f, 'clicks'))),
-          sortOrder: readRestNum(f, 'sortOrder'),
-          createdAt: readRestStr(f, 'createdAt'),
-          updatedAt: readRestStr(f, 'updatedAt'),
-        };
-      })
-      .filter((p) => Boolean(p.id && p.amazonUrl));
+    const json: any = await res.json();
+    if (!json?.ok || !Array.isArray(json.affiliateProducts)) return [];
+    return (json.affiliateProducts as AffiliateProduct[]).filter(
+      (p) => Boolean(p && p.id && p.amazonUrl && p.status !== 'draft')
+    );
   } catch {
     return [];
   }

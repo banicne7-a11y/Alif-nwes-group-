@@ -19,6 +19,12 @@ import {
 import { db } from '../../services/db';
 import { toast } from '../../services/toast';
 import { BackupRecord, ActivityLog } from '../../types';
+import {
+  CollectionCountRow,
+  copyAllFirebaseToSupabase,
+  MigrationProgress,
+  verifyFirebaseAndSupabaseCounts,
+} from '../../services/supabaseMigration';
 
 export const SecurityBackupView: React.FC = () => {
   const [backups, setBackups] = useState<BackupRecord[]>(db.getBackups());
@@ -29,6 +35,68 @@ export const SecurityBackupView: React.FC = () => {
   const [ipBlacklist, setIpBlacklist] = useState<string[]>(settings.ipBlacklist);
   const [newIp, setNewIp] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [migrationProgress, setMigrationProgress] = useState<MigrationProgress>({
+    running: false,
+    currentCollection: '',
+    copiedTotal: 0,
+    statusText: '',
+    quotaHit: false,
+  });
+  const [countRows, setCountRows] = useState<CollectionCountRow[]>([]);
+  const [verifyingCounts, setVerifyingCounts] = useState(false);
+  const [includeMediaInCopy, setIncludeMediaInCopy] = useState(false);
+  const [countError, setCountError] = useState<string | null>(null);
+
+  const handleVerifyCounts = async () => {
+    setVerifyingCounts(true);
+    setCountError(null);
+    try {
+      const res = await verifyFirebaseAndSupabaseCounts();
+      if (!res.ok) {
+        setCountError(res.error || 'Failed to verify counts');
+        toast.error(res.error || 'Failed to verify counts');
+      } else {
+        setCountRows(res.rows);
+        if (res.quotaHit) {
+          toast.info('Supabase counts loaded; Firebase is currently at its daily read limit (429).');
+        } else {
+          const allMatch = res.rows.every((r) => r.match === true);
+          toast.success(
+            allMatch
+              ? 'All collection counts match 100% between Firebase and Supabase!'
+              : 'Counts compared — check table below for differences.'
+          );
+        }
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to verify counts';
+      setCountError(msg);
+      toast.error(msg);
+    } finally {
+      setVerifyingCounts(false);
+    }
+  };
+
+  const handleCopyToSupabase = async (startFresh = false) => {
+    if (migrationProgress.running) return;
+    setCountError(null);
+    try {
+      const res = await copyAllFirebaseToSupabase(
+        (p) => setMigrationProgress(p),
+        { includeMedia: includeMediaInCopy, startFresh }
+      );
+      if (res.ok) {
+        toast.success(`Copied ${res.copiedTotal} documents safely to Supabase! Firebase data untouched.`);
+        void handleVerifyCounts();
+      } else if (res.quotaHit) {
+        toast.info('Firebase daily read limit hit (429). Progress saved — click again after reset to resume.');
+      } else if (res.error) {
+        toast.error(res.error);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Migration failed');
+    }
+  };
 
   const refreshState = () => {
     setBackups([...db.getBackups()]);
@@ -171,6 +239,120 @@ export const SecurityBackupView: React.FC = () => {
           <span>{statusMessage}</span>
         </div>
       )}
+
+      {/* Firebase -> Supabase Full Mirror & Count Verification (Read-only on Firebase) */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Database className="w-5 h-5 text-emerald-600" />
+              <h2 className="font-extrabold text-base text-slate-900">
+                Firebase → Supabase Copy & Verify
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Strictly read-only on Firebase (never deletes or modifies Firebase data). Preserves all slugs, SEO fields, and URLs verbatim.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={verifyingCounts || migrationProgress.running}
+              onClick={handleVerifyCounts}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+            >
+              {verifyingCounts ? 'Checking...' : 'Verify Counts'}
+            </button>
+            <button
+              type="button"
+              disabled={migrationProgress.running}
+              onClick={() => handleCopyToSupabase(false)}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+            >
+              {migrationProgress.running ? 'Copying...' : 'Copy / Resume All'}
+            </button>
+            <button
+              type="button"
+              disabled={migrationProgress.running}
+              onClick={() => handleCopyToSupabase(true)}
+              className="px-3 py-2 border border-slate-200 hover:bg-slate-50 disabled:opacity-50 text-slate-600 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Restart
+            </button>
+          </div>
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={includeMediaInCopy}
+            onChange={(e) => setIncludeMediaInCopy(e.target.checked)}
+            disabled={migrationProgress.running}
+            className="rounded-sm border-slate-300 text-emerald-600 focus:ring-emerald-500"
+          />
+          <span>Also copy base64 media docs (2 per batch — uses higher read units)</span>
+        </label>
+
+        {migrationProgress.statusText && (
+          <div
+            className={`p-3 rounded-xl text-xs font-semibold border ${
+              migrationProgress.error
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
+          >
+            {migrationProgress.statusText}{' '}
+            {migrationProgress.copiedTotal > 0 && (
+              <span className="font-bold">({migrationProgress.copiedTotal} copied)</span>
+            )}
+          </div>
+        )}
+
+        {countError && (
+          <div className="p-3 rounded-xl text-xs font-semibold bg-red-50 border border-red-200 text-red-800">
+            {countError}
+          </div>
+        )}
+
+        {countRows.length > 0 && (
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 text-slate-600 font-bold">
+                <tr>
+                  <th className="px-3 py-2">Collection</th>
+                  <th className="px-3 py-2 text-right">Firebase</th>
+                  <th className="px-3 py-2 text-right">Supabase</th>
+                  <th className="px-3 py-2 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {countRows.map((row) => (
+                  <tr key={row.collection} className="hover:bg-slate-50/70">
+                    <td className="px-3 py-2 font-mono font-semibold text-slate-800">
+                      {row.collection}
+                    </td>
+                    <td className="px-3 py-2 text-right text-slate-700">
+                      {row.firebaseCount === null ? '429 / N/A' : row.firebaseCount}
+                    </td>
+                    <td className="px-3 py-2 text-right text-slate-700">
+                      {row.supabaseCount === null ? 'N/A' : row.supabaseCount}
+                    </td>
+                    <td className="px-3 py-2 text-right font-bold">
+                      {row.match === true ? (
+                        <span className="text-emerald-600">Match</span>
+                      ) : row.match === false ? (
+                        <span className="text-amber-600">Pending</span>
+                      ) : (
+                        <span className="text-slate-400">Waiting</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       {/* Row: Automated Backup Policy & Upload Restore */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-5">

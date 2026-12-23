@@ -2,6 +2,7 @@ import { invalidatePublicFeedCache } from '../src/services/publicFeedServer.js';
 import { invalidateSsrCache } from '../src/services/ssrSeoRenderer.js';
 import {
   fetchPendingSupabaseDocs,
+  fetchSupabaseAllCounts,
   isSupabaseConfigured,
   markSupabaseDocsSynced,
   sanitizeCollection,
@@ -41,6 +42,17 @@ async function handleSupabaseSync(req: any, res: any) {
           ...(pending.ok ? {} : { error: pending.error }),
         })
       );
+      return;
+    }
+    if (action === 'counts') {
+      const countsRes = await fetchSupabaseAllCounts();
+      if (!countsRes.ok) {
+        res.statusCode = 502;
+        res.end(JSON.stringify({ ok: false, configured: true, error: countsRes.error }));
+        return;
+      }
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true, configured: true, counts: countsRes.counts }));
       return;
     }
     const pending = await fetchPendingSupabaseDocs(40);
@@ -110,6 +122,49 @@ async function handleSupabaseSync(req: any, res: any) {
           pendingFirebaseSync: Boolean(body.pendingFirebaseSync),
         },
       ]);
+      if (!result.ok) {
+        res.statusCode = 502;
+        res.end(JSON.stringify({ ok: false, error: result.error }));
+        return;
+      }
+      invalidatePublicFeedCache();
+      invalidateSsrCache();
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true, configured: true, count: result.count }));
+      return;
+    }
+
+    if (action === 'batch_upsert') {
+      const rawItems = Array.isArray(body.items) ? body.items : [];
+      if (rawItems.length === 0) {
+        res.statusCode = 200;
+        res.end(JSON.stringify({ ok: true, configured: true, count: 0 }));
+        return;
+      }
+      const normalized = rawItems.slice(0, 15).map((entry: any) => {
+        const col = sanitizeCollection(entry?.collection);
+        const id = sanitizeDocId(entry?.docId);
+        if (!col || !id) return null;
+        const data =
+          entry?.data && typeof entry.data === 'object' && !Array.isArray(entry.data)
+            ? entry.data
+            : {};
+        return {
+          collection: col,
+          docId: id,
+          data,
+          isDeleted: false,
+          pendingFirebaseSync: false,
+        };
+      }).filter((x: any): x is NonNullable<typeof x> => x !== null);
+
+      if (normalized.length === 0) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ ok: false, error: 'No valid items in batch' }));
+        return;
+      }
+
+      const result = await upsertSupabaseDocs(normalized);
       if (!result.ok) {
         res.statusCode = 502;
         res.end(JSON.stringify({ ok: false, error: result.error }));

@@ -410,14 +410,15 @@ export async function getPublicFeedData(): Promise<
     return { ok: true, data: feedCache.data };
   }
 
-  if (now < quotaBlockedUntil) {
-    if (isSupabaseConfigured()) {
-      const sbFeed = await tryBuildSupabaseFeed();
-      if (sbFeed) {
-        feedCache = { data: sbFeed, fetchedAt: Date.now() };
-        return { ok: true, data: sbFeed };
-      }
+  if (isSupabaseConfigured()) {
+    const sbFeed = await tryBuildSupabaseFeed();
+    if (sbFeed) {
+      feedCache = { data: sbFeed, fetchedAt: Date.now() };
+      return { ok: true, data: sbFeed };
     }
+  }
+
+  if (now < quotaBlockedUntil) {
     if (feedCache) {
       return { ok: true, data: { ...feedCache.data, stale: true, quotaBlocked: true, source: 'cache' } };
     }
@@ -645,15 +646,20 @@ export async function getPublicArticleBySlug(rawSlug: string): Promise<
     return { ok: true, article: cached.data };
   }
 
-  if (now < quotaBlockedUntil) {
-    if (isSupabaseConfigured()) {
-      const sbArticle = await fetchSupabaseArticleRaw(slug);
-      if (sbArticle.ok && sbArticle.row?.data) {
-        const mapped = mapPostObject(sbArticle.row.data, String(sbArticle.row.doc_id || slug), true);
-        articleCache.set(slug, { data: mapped, fetchedAt: Date.now() });
-        return { ok: true, article: mapped };
+  if (isSupabaseConfigured()) {
+    const sbArticle = await fetchSupabaseArticleRaw(slug);
+    if (sbArticle.ok && sbArticle.row?.data) {
+      const mapped = mapPostObject(sbArticle.row.data, String(sbArticle.row.doc_id || slug), true);
+      if (articleCache.size >= MAX_ARTICLE_CACHE_ENTRIES) {
+        const oldestKey = articleCache.keys().next().value;
+        if (oldestKey) articleCache.delete(oldestKey);
       }
+      articleCache.set(slug, { data: mapped, fetchedAt: Date.now() });
+      return { ok: true, article: mapped };
     }
+  }
+
+  if (now < quotaBlockedUntil) {
     if (cached) {
       return { ok: true, article: cached.data, stale: true };
     }
@@ -792,14 +798,19 @@ export async function getPublicPostsPage(options: {
     return { ok: true, data: cached.data };
   }
 
-  if (now < quotaBlockedUntil) {
-    if (isSupabaseConfigured()) {
-      const sbPage = await tryBuildSupabasePostsPage({ pageSize, cursor: decodedCursor, section, category, excludeId });
-      if (sbPage) {
-        postsPageCache.set(cacheKey, { data: sbPage, fetchedAt: Date.now() });
-        return { ok: true, data: sbPage };
+  if (isSupabaseConfigured()) {
+    const sbPage = await tryBuildSupabasePostsPage({ pageSize, cursor: decodedCursor, section, category, excludeId });
+    if (sbPage && (sbPage.posts.length > 0 || Boolean(decodedCursor))) {
+      if (postsPageCache.size >= MAX_SECTION_CACHE_ENTRIES) {
+        const oldestKey = postsPageCache.keys().next().value;
+        if (oldestKey) postsPageCache.delete(oldestKey);
       }
+      postsPageCache.set(cacheKey, { data: sbPage, fetchedAt: Date.now() });
+      return { ok: true, data: sbPage };
     }
+  }
+
+  if (now < quotaBlockedUntil) {
     if (cached) {
       return { ok: true, data: { ...cached.data, stale: true, quotaBlocked: true, source: 'cache' } };
     }

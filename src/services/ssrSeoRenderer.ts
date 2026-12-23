@@ -3,6 +3,39 @@ import {
   findAffiliateProductByParam,
   getAffiliateProductPath,
 } from '../utils/affiliateUrl.js';
+import {
+  fetchSupabaseArticleRaw,
+  fetchSupabaseCollectionList,
+  fetchSupabaseDocById,
+  fetchSupabasePageBySlug,
+  isSupabaseConfigured,
+} from './supabaseServer.js';
+
+function jsValueToFsField(val: any): Record<string, any> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => jsValueToFsField(item)) } };
+  }
+  if (typeof val === 'object') {
+    return { mapValue: { fields: objectToFsFields(val) } };
+  }
+  return { stringValue: String(val) };
+}
+
+function objectToFsFields(obj: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v !== undefined) {
+      out[k] = jsValueToFsField(v);
+    }
+  }
+  return out;
+}
 
 interface SeoEntity {
   title: string;
@@ -464,6 +497,7 @@ const DEFAULT_SITE_CONFIG: SiteSeoConfig = {
 };
 let cachedSiteConfig: { expiresAt: number; value: SiteSeoConfig } | null = null;
 let ssrQuotaBlockedUntil = 0;
+let ssrPostsIndexMissing = false;
 const SSR_CACHE_TTL_MS = 10 * 60 * 1000;
 const SSR_QUOTA_BACKOFF_MS = 5 * 60 * 1000;
 
@@ -525,30 +559,49 @@ async function fetchSiteConfig(): Promise<SiteSeoConfig> {
   if (cachedSiteConfig && now < cachedSiteConfig.expiresAt) {
     return cachedSiteConfig.value;
   }
-  if (now < ssrQuotaBlockedUntil) {
+  if (now < ssrQuotaBlockedUntil && !isSupabaseConfigured()) {
     return cachedSiteConfig?.value || DEFAULT_SITE_CONFIG;
   }
 
-  const projectId = firebaseConfig.projectId;
-  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-  const apiKey = firebaseConfig.apiKey;
-  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/config/site_settings?key=${encodeURIComponent(apiKey)}`;
+  let fields: Record<string, any> | undefined;
 
-  try {
-    const res = await fetch(endpoint);
-    if (res.status === 429) {
-      ssrQuotaBlockedUntil = now + SSR_QUOTA_BACKOFF_MS;
+  if (isSupabaseConfigured()) {
+    const sbCfg = await fetchSupabaseDocById('config', 'site_settings');
+    if (sbCfg.ok && sbCfg.row?.data) {
+      fields = objectToFsFields(sbCfg.row.data);
+    }
+  }
+
+  if (!fields) {
+    if (now < ssrQuotaBlockedUntil) {
       return cachedSiteConfig?.value || DEFAULT_SITE_CONFIG;
     }
-    if (!res.ok) {
-      cachedSiteConfig = {
-        expiresAt: now + SSR_QUOTA_BACKOFF_MS,
-        value: cachedSiteConfig?.value || DEFAULT_SITE_CONFIG,
-      };
-      return cachedSiteConfig.value;
+    const projectId = firebaseConfig.projectId;
+    const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const apiKey = firebaseConfig.apiKey;
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/config/site_settings?key=${encodeURIComponent(apiKey)}`;
+
+    try {
+      const res = await fetch(endpoint);
+      if (res.status === 429) {
+        ssrQuotaBlockedUntil = now + SSR_QUOTA_BACKOFF_MS;
+        return cachedSiteConfig?.value || DEFAULT_SITE_CONFIG;
+      }
+      if (!res.ok) {
+        cachedSiteConfig = {
+          expiresAt: now + SSR_QUOTA_BACKOFF_MS,
+          value: cachedSiteConfig?.value || DEFAULT_SITE_CONFIG,
+        };
+        return cachedSiteConfig.value;
+      }
+      const docData: any = await res.json();
+      fields = docData?.fields;
+    } catch {
+      return cachedSiteConfig?.value || DEFAULT_SITE_CONFIG;
     }
-    const docData: any = await res.json();
-    const fields = docData?.fields;
+  }
+
+  try {
     const rankFields = fields?.rankSeo?.mapValue?.fields;
     const rawRedirects = Array.isArray(fields?.seoRedirects?.arrayValue?.values)
       ? fields.seoRedirects.arrayValue.values
@@ -628,38 +681,59 @@ async function fetchEntityBySlug(kind: 'article' | 'page', slug: string): Promis
   }
 
   const collectionId = kind === 'article' ? 'posts' : 'pages';
-  let docs: Array<Record<string, any>>;
-  try {
-    docs = await queryFirestore({
-      from: [{ collectionId }],
-      where: {
-        compositeFilter: {
-          op: 'AND',
-          filters: [
-            {
-              fieldFilter: {
-                field: { fieldPath: 'status' },
-                op: 'EQUAL',
-                value: { stringValue: 'published' },
-              },
-            },
-            {
-              fieldFilter: {
-                field: { fieldPath: 'slug' },
-                op: 'EQUAL',
-                value: { stringValue: slug },
-              },
-            },
-          ],
-        },
-      },
-      limit: 1,
-    });
-  } catch {
-    return cached?.entity || null;
+  let docs: Array<Record<string, any>> = [];
+
+  if (isSupabaseConfigured()) {
+    const sbRes =
+      kind === 'article'
+        ? await fetchSupabaseArticleRaw(slug)
+        : await fetchSupabasePageBySlug(slug);
+    if (sbRes.ok && sbRes.row?.data) {
+      docs = [objectToFsFields(sbRes.row.data)];
+    }
   }
 
-  if (!docs || docs.length === 0) return null;
+  if (docs.length === 0) {
+    try {
+      docs = await queryFirestore({
+        from: [{ collectionId }],
+        where: {
+          compositeFilter: {
+            op: 'AND',
+            filters: [
+              {
+                fieldFilter: {
+                  field: { fieldPath: 'status' },
+                  op: 'EQUAL',
+                  value: { stringValue: 'published' },
+                },
+              },
+              {
+                fieldFilter: {
+                  field: { fieldPath: 'slug' },
+                  op: 'EQUAL',
+                  value: { stringValue: slug },
+                },
+              },
+            ],
+          },
+        },
+        limit: 1,
+      });
+    } catch {
+      return cached?.entity || null;
+    }
+  }
+
+  if (!docs || docs.length === 0) {
+    // Cache missing/404 slugs for 10 min so crawler scans never repeat Firestore queries
+    if (entityCache.size > 300) {
+      const oldestKey = entityCache.keys().next().value;
+      if (oldestKey) entityCache.delete(oldestKey);
+    }
+    entityCache.set(cacheKey, { expiresAt: now + SSR_CACHE_TTL_MS, entity: null });
+    return null;
+  }
   const f = docs[0];
   const title = readStr(f, 'title');
   if (!title) return null;
@@ -919,26 +993,22 @@ async function fetchSharedPublishedPostSummaries(): Promise<Array<Record<string,
   if (cachedPublishedPostDocs && now < cachedPublishedPostDocs.expiresAt) {
     return cachedPublishedPostDocs.docs;
   }
+
+  if (isSupabaseConfigured()) {
+    const sbPosts = await fetchSupabaseCollectionList(
+      'posts',
+      'status=eq.published&order=updated_at.desc,doc_id.desc&limit=10'
+    );
+    if (sbPosts.ok && sbPosts.rows.length > 0) {
+      const docs = sbPosts.rows.map((r) => objectToFsFields(r.data || {}));
+      cachedPublishedPostDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
+      return docs;
+    }
+  }
+
   try {
     let docs: Array<Record<string, any>>;
-    try {
-      docs = await queryFirestore({
-        from: [{ collectionId: 'posts' }],
-        select: { fields: POST_CARD_SELECT_FIELDS },
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'status' },
-            op: 'EQUAL',
-            value: { stringValue: 'published' },
-          },
-        },
-        orderBy: [
-          { field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' },
-          { field: { fieldPath: '__name__' }, direction: 'DESCENDING' },
-        ],
-        limit: 10,
-      });
-    } catch {
+    if (ssrPostsIndexMissing) {
       docs = await queryFirestore({
         from: [{ collectionId: 'posts' }],
         select: { fields: POST_CARD_SELECT_FIELDS },
@@ -951,6 +1021,41 @@ async function fetchSharedPublishedPostSummaries(): Promise<Array<Record<string,
         },
         limit: 10,
       });
+    } else {
+      try {
+        docs = await queryFirestore({
+          from: [{ collectionId: 'posts' }],
+          select: { fields: POST_CARD_SELECT_FIELDS },
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+          orderBy: [
+            { field: { fieldPath: 'updatedAt' }, direction: 'DESCENDING' },
+            { field: { fieldPath: '__name__' }, direction: 'DESCENDING' },
+          ],
+          limit: 10,
+        });
+      } catch (err: any) {
+        if (!String(err?.message || '').includes('429')) {
+          ssrPostsIndexMissing = true;
+        }
+        docs = await queryFirestore({
+          from: [{ collectionId: 'posts' }],
+          select: { fields: POST_CARD_SELECT_FIELDS },
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+          limit: 10,
+        });
+      }
     }
     cachedPublishedPostDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
     return docs;
@@ -964,6 +1069,16 @@ async function fetchSharedCategoriesDocs(): Promise<Array<Record<string, any>>> 
   if (cachedCategoriesDocs && now < cachedCategoriesDocs.expiresAt) {
     return cachedCategoriesDocs.docs;
   }
+
+  if (isSupabaseConfigured()) {
+    const sbCats = await fetchSupabaseCollectionList('categories', 'limit=25');
+    if (sbCats.ok && sbCats.rows.length > 0) {
+      const docs = sbCats.rows.map((r) => objectToFsFields(r.data || {}));
+      cachedCategoriesDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
+      return docs;
+    }
+  }
+
   try {
     const docs = await queryFirestore({
       from: [{ collectionId: 'categories' }],
@@ -1162,17 +1277,29 @@ async function fetchPublishedAffiliateProducts(): Promise<
     return cachedAffiliates.items;
   }
   try {
-    const docs = await queryFirestore({
-      from: [{ collectionId: 'affiliate_products' }],
-      where: {
-        fieldFilter: {
-          field: { fieldPath: 'status' },
-          op: 'EQUAL',
-          value: { stringValue: 'published' },
+    let docs: Array<Record<string, any>> = [];
+    if (isSupabaseConfigured()) {
+      const sbAff = await fetchSupabaseCollectionList(
+        'affiliate_products',
+        'status=eq.published&limit=20'
+      );
+      if (sbAff.ok && sbAff.rows.length > 0) {
+        docs = sbAff.rows.map((r) => objectToFsFields(r.data || {}));
+      }
+    }
+    if (docs.length === 0) {
+      docs = await queryFirestore({
+        from: [{ collectionId: 'affiliate_products' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'published' },
+          },
         },
-      },
-      limit: 20,
-    });
+        limit: 20,
+      });
+    }
     const items = docs
       .map((f) => {
         const ratingVal = readNum(f, 'rating');
