@@ -192,16 +192,16 @@ export default async function handler(req: any, res: any) {
       res.setHeader(
         'Cache-Control',
         servingBackup
-          ? 'public, s-maxage=300, stale-while-revalidate=604800, stale-if-error=604800'
-          : 'public, s-maxage=1800, stale-while-revalidate=604800, stale-if-error=604800'
+          ? 'public, max-age=0, s-maxage=60, stale-while-revalidate=604800, stale-if-error=604800'
+          : 'public, max-age=0, s-maxage=30, stale-while-revalidate=300, stale-if-error=604800'
       );
       res.setHeader('Vary', 'x-vercel-ip-country');
     } else {
       res.setHeader(
         'Cache-Control',
         servingBackup
-          ? 'public, s-maxage=300, stale-while-revalidate=604800, stale-if-error=604800'
-          : 'public, s-maxage=3600, stale-while-revalidate=604800, stale-if-error=604800'
+          ? 'public, max-age=0, s-maxage=60, stale-while-revalidate=604800, stale-if-error=604800'
+          : 'public, max-age=0, s-maxage=60, stale-while-revalidate=600, stale-if-error=604800'
       );
     }
     res.statusCode = 200;

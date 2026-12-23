@@ -499,6 +499,7 @@ let cachedSiteConfig: { expiresAt: number; value: SiteSeoConfig } | null = null;
 let ssrQuotaBlockedUntil = 0;
 let ssrPostsIndexMissing = false;
 const SSR_CACHE_TTL_MS = 10 * 60 * 1000;
+const SUPABASE_SSR_CACHE_TTL_MS = 30 * 1000;
 const SSR_QUOTA_BACKOFF_MS = 5 * 60 * 1000;
 
 const entityCache = new Map<string, { expiresAt: number; entity: SeoEntity | null }>();
@@ -977,8 +978,8 @@ const POST_CARD_SELECT_FIELDS = [
   'readTime',
 ].map((fieldPath) => ({ fieldPath }));
 
-let cachedPublishedPostDocs: { expiresAt: number; docs: Array<Record<string, any>> } | null = null;
-let cachedCategoriesDocs: { expiresAt: number; docs: Array<Record<string, any>> } | null = null;
+let cachedPublishedPostDocs: { expiresAt: number; docs: Array<Record<string, any>>; source: 'supabase' | 'firebase' } | null = null;
+let cachedCategoriesDocs: { expiresAt: number; docs: Array<Record<string, any>>; source: 'supabase' | 'firebase' } | null = null;
 
 export function invalidateSsrCache(): void {
   cachedPublishedPostDocs = null;
@@ -1001,7 +1002,7 @@ async function fetchSharedPublishedPostSummaries(): Promise<Array<Record<string,
     );
     if (sbPosts.ok && sbPosts.rows.length > 0) {
       const docs = sbPosts.rows.map((r) => objectToFsFields(r.data || {}));
-      cachedPublishedPostDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
+      cachedPublishedPostDocs = { expiresAt: now + SUPABASE_SSR_CACHE_TTL_MS, docs, source: 'supabase' };
       return docs;
     }
   }
@@ -1057,7 +1058,7 @@ async function fetchSharedPublishedPostSummaries(): Promise<Array<Record<string,
         });
       }
     }
-    cachedPublishedPostDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
+    cachedPublishedPostDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs, source: 'firebase' };
     return docs;
   } catch {
     return cachedPublishedPostDocs?.docs || [];
@@ -1074,7 +1075,7 @@ async function fetchSharedCategoriesDocs(): Promise<Array<Record<string, any>>> 
     const sbCats = await fetchSupabaseCollectionList('categories', 'limit=25');
     if (sbCats.ok && sbCats.rows.length > 0) {
       const docs = sbCats.rows.map((r) => objectToFsFields(r.data || {}));
-      cachedCategoriesDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
+      cachedCategoriesDocs = { expiresAt: now + SUPABASE_SSR_CACHE_TTL_MS, docs, source: 'supabase' };
       return docs;
     }
   }
@@ -1084,7 +1085,7 @@ async function fetchSharedCategoriesDocs(): Promise<Array<Record<string, any>>> 
       from: [{ collectionId: 'categories' }],
       limit: 25,
     });
-    cachedCategoriesDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs };
+    cachedCategoriesDocs = { expiresAt: now + SSR_CACHE_TTL_MS, docs, source: 'firebase' };
     return docs;
   } catch {
     return cachedCategoriesDocs?.docs || [];
@@ -1133,7 +1134,8 @@ async function fetchCountryPosts(country: string): Promise<CountryPostSummary[]>
       hydrateRecord,
     }));
 
-  countryPostsCache.set(country, { expiresAt: now + SSR_CACHE_TTL_MS, items });
+  const countryTtl = cachedPublishedPostDocs?.source === 'supabase' ? SUPABASE_SSR_CACHE_TTL_MS : SSR_CACHE_TTL_MS;
+  countryPostsCache.set(country, { expiresAt: now + countryTtl, items });
   return items;
 }
 
@@ -1231,8 +1233,12 @@ async function fetchCategoryPostsAndMeta(categorySlug: string): Promise<{
       const oldest = categoryPostsCache.keys().next().value;
       if (oldest) categoryPostsCache.delete(oldest);
     }
+    const catTtl =
+      cachedPublishedPostDocs?.source === 'supabase' || cachedCategoriesDocs?.source === 'supabase'
+        ? SUPABASE_SSR_CACHE_TTL_MS
+        : SSR_CACHE_TTL_MS;
     categoryPostsCache.set(cleanSlug, {
-      expiresAt: now + SSR_CACHE_TTL_MS,
+      expiresAt: now + catTtl,
       data: result,
     });
     return result;

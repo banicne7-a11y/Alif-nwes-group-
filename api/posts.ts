@@ -36,8 +36,10 @@ export default async function handler(req: any, res: any) {
     res.setHeader(
       'Cache-Control',
       result.data.stale
-        ? 'public, max-age=60, s-maxage=180, stale-while-revalidate=604800, stale-if-error=604800'
-        : 'public, max-age=120, s-maxage=600, stale-while-revalidate=604800, stale-if-error=604800'
+        ? 'public, max-age=0, s-maxage=60, stale-while-revalidate=604800, stale-if-error=604800'
+        : result.data.source === 'supabase'
+        ? 'public, max-age=0, s-maxage=15, must-revalidate, stale-while-revalidate=60, stale-if-error=604800'
+        : 'public, max-age=60, s-maxage=300, stale-while-revalidate=604800, stale-if-error=604800'
     );
     res.end(JSON.stringify({ ok: true, ...result.data }));
   } catch (err: any) {

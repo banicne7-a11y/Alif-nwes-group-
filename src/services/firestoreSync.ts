@@ -887,6 +887,7 @@ class FirestoreSyncService {
     try {
       const res = await fetch(`/api/posts?${params.toString()}`, {
         headers: { Accept: 'application/json' },
+        cache: 'no-store',
       });
       if (res.status === 429 || res.status === 503) {
         this.recordQuotaBackoffIfNeeded('429 quota resource_exhausted');
@@ -1067,13 +1068,13 @@ class FirestoreSyncService {
 
   private async fetchPublicOnce(): Promise<void> {
     if (!this.callbacks) return;
-    if (!this.shouldRunPublicFetch()) return;
     const cb = this.callbacks;
 
-    // 1. Primary path: single Edge CDN-cached /api/public-feed request (zero direct Firestore reads per visitor)
+    // 1. Primary path: ALWAYS fetch fresh /api/public-feed on load/refresh (served from Supabase first — zero Firestore reads, no Clear Site Data needed)
     try {
       const res = await fetch('/api/public-feed', {
         headers: { Accept: 'application/json' },
+        cache: 'no-store',
       });
       if (res.status === 429 || res.status === 503) {
         this.recordQuotaBackoffIfNeeded('429 quota resource_exhausted');
@@ -1136,7 +1137,7 @@ class FirestoreSyncService {
       // Only fall back to direct Firestore SDK below if endpoint is missing/unreachable in offline dev
     }
 
-    if (this.isQuotaBackoffActive()) return;
+    if (!this.shouldRunPublicFetch()) return;
 
     try {
       const [cfgSnap, postsPage, catsSnap, pagesSnap, adsSnap, commentsSnap, affSnap] =

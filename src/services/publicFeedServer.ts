@@ -8,9 +8,11 @@ import {
   type SupabaseDocWriteItem,
 } from './supabaseServer.js';
 
-const FEED_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes fresh in-memory
-const ARTICLE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes fresh in-memory per slug
-const SECTION_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes fresh in-memory for section/page queries
+const FEED_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes fresh when backed by Firestore (protects quota)
+const SUPABASE_FEED_CACHE_TTL_MS = 15 * 1000; // 15 seconds fresh when backed by Supabase (instant refresh, 0 Firestore reads)
+const ARTICLE_CACHE_TTL_MS = 60 * 1000; // 1 minute fresh per slug
+const SECTION_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes fresh when backed by Firestore
+const SUPABASE_SECTION_CACHE_TTL_MS = 15 * 1000; // 15 seconds fresh when backed by Supabase
 const QUOTA_BACKOFF_MS = 15 * 60 * 1000; // 15 min circuit-breaker on 429
 const MAX_ARTICLE_CACHE_ENTRIES = 120;
 const MAX_SECTION_CACHE_ENTRIES = 80;
@@ -406,8 +408,11 @@ export async function getPublicFeedData(): Promise<
   { ok: true; data: PublicFeedPayload } | { ok: false; quotaBlocked: boolean; error: string }
 > {
   const now = Date.now();
-  if (feedCache && now - feedCache.fetchedAt < FEED_CACHE_TTL_MS) {
-    return { ok: true, data: feedCache.data };
+  if (feedCache) {
+    const ttl = feedCache.data.source === 'supabase' ? SUPABASE_FEED_CACHE_TTL_MS : FEED_CACHE_TTL_MS;
+    if (now - feedCache.fetchedAt < ttl) {
+      return { ok: true, data: feedCache.data };
+    }
   }
 
   if (isSupabaseConfigured()) {
@@ -794,8 +799,11 @@ export async function getPublicPostsPage(options: {
   const cacheKey = `${section}|${category.toLowerCase()}|${options.cursor || ''}|${pageSize}|${excludeId}`;
   const now = Date.now();
   const cached = postsPageCache.get(cacheKey);
-  if (cached && now - cached.fetchedAt < SECTION_CACHE_TTL_MS) {
-    return { ok: true, data: cached.data };
+  if (cached) {
+    const ttl = cached.data.source === 'supabase' ? SUPABASE_SECTION_CACHE_TTL_MS : SECTION_CACHE_TTL_MS;
+    if (now - cached.fetchedAt < ttl) {
+      return { ok: true, data: cached.data };
+    }
   }
 
   if (isSupabaseConfigured()) {
