@@ -580,6 +580,8 @@ export async function generateDynamicRobotsTxt(baseUrl: string): Promise<string>
 
 let cachedAdsTxt: { expiresAt: number; value: string } | null = null;
 
+const DEFAULT_ADS_TXT_LINE = 'google.com, pub-5838132584781260, DIRECT, f08c47fec0942fa0\n';
+
 export async function generateAdsTxt(): Promise<string> {
   const now = Date.now();
   if (cachedAdsTxt && now < cachedAdsTxt.expiresAt) {
@@ -602,11 +604,9 @@ export async function generateAdsTxt(): Promise<string> {
 
   const result =
     !pubId || isPlaceholder
-      ? '# Google AdSense Publisher ID is not configured yet.\n# Add your ca-pub-XXXXXXXXXXXXXXXX ID in Admin Panel -> Ad Placements -> AdSense Domain Verification.\n'
+      ? DEFAULT_ADS_TXT_LINE
       : `google.com, ${pubId}, DIRECT, f08c47fec0942fa0\n`;
 
-  if (pubId && !isPlaceholder) {
-    cachedAdsTxt = { expiresAt: now + 60 * 60 * 1000, value: result };
-  }
+  cachedAdsTxt = { expiresAt: now + 60 * 60 * 1000, value: result };
   return result;
 }
