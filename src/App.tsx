@@ -48,6 +48,8 @@ import { auth, onAuthStateChanged } from './services/firebase';
 import { isFirebaseAdminUser } from './services/firestoreSync';
 import { AdminLoginModal } from './components/auth/AdminLoginModal';
 import { toast } from './services/toast';
+import { ALIF_SHEEN_AUTHOR } from './data/editorialContent';
+import { maybeRunAutoDailyBackup } from './services/dailyBackup';
 
 export default function App() {
   const initialRoute = parseCurrentRoute();
@@ -158,6 +160,20 @@ export default function App() {
           setPreviewPage(null);
           applyPostSeoToHead(found);
         }
+      } else if (route.type === 'author') {
+        setIsWebsiteMode(true);
+        setPreviewArticle(null);
+        setPreviewPage(null);
+        const origin = (typeof window !== 'undefined' ? window.location.origin : 'https://www.official1.online')
+          .replace(/^http:\/\/(?:www\.)?official1\.online$/i, 'https://www.official1.online')
+          .replace(/^https?:\/\/official1\.online$/i, 'https://www.official1.online');
+        const isAlif = route.slug === ALIF_SHEEN_AUTHOR.slug || route.slug.includes('alif');
+        const aName = isAlif ? ALIF_SHEEN_AUTHOR.name : route.slug.replace(/-/g, ' ');
+        updatePageSeo({
+          title: `${aName} — ${isAlif ? ALIF_SHEEN_AUTHOR.role : 'Author'}`,
+          description: isAlif ? ALIF_SHEEN_AUTHOR.bio : `Articles by ${aName} on Alif News 24.`,
+          canonicalUrl: `${origin}/author/${encodeURIComponent(isAlif ? ALIF_SHEEN_AUTHOR.slug : route.slug)}`,
+        });
       } else if (route.type === 'page') {
         const found = db.getPages().find((p) => p.slug === route.slug || p.id === route.slug);
         if (found) {
@@ -399,6 +415,24 @@ export default function App() {
       window.removeEventListener('app:firebase-auth-required', handleFirebaseAuthRequired);
     };
   }, []);
+
+  // Automatically create today's downloadable article backup once per day when Admin Panel is opened
+  React.useEffect(() => {
+    if (isWebsiteMode || !isAdminAuthenticated || !firebaseAuthChecked) return;
+    let cancelled = false;
+    maybeRunAutoDailyBackup()
+      .then((meta) => {
+        if (!cancelled && meta) {
+          toast.success(
+            `Daily backup ready (${meta.backupDate}): ${meta.articleCount} articles saved. Download from Security & Backup.`
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isWebsiteMode, isAdminAuthenticated, firebaseAuthChecked]);
 
   const handleNavigate = (view: string, subParam?: any) => {
     if (view === 'editor') {

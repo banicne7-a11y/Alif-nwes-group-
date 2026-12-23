@@ -27,6 +27,7 @@ import {
 } from './src/services/publicFeedServer';
 import {
   fetchPendingSupabaseDocs,
+  fetchSupabaseAllPostsRaw,
   isSupabaseConfigured,
   markSupabaseDocsSynced,
   sanitizeCollection,
@@ -214,6 +215,24 @@ app.all('/api/supabase-sync', async (req, res) => {
         ok: true,
         configured: true,
         pendingCount: pending.ok ? pending.items.length : 0,
+      });
+    }
+    if (action === 'backup_export') {
+      const postsRes = await fetchSupabaseAllPostsRaw(2000);
+      if (!postsRes.ok) {
+        return res.status(502).json({ ok: false, configured: true, error: postsRes.error });
+      }
+      const articles = postsRes.rows.map((r) => {
+        const data = r.data && typeof r.data === 'object' ? r.data : {};
+        return { ...data, id: data.id || r.doc_id || '' };
+      });
+      return res.status(200).json({
+        ok: true,
+        configured: true,
+        source: 'supabase',
+        exportedAt: new Date().toISOString(),
+        count: articles.length,
+        articles,
       });
     }
     const pending = await fetchPendingSupabaseDocs(40);
@@ -635,6 +654,25 @@ async function startServer() {
       }
     });
 
+    app.get(['/author', '/author/:slug'], async (req, res, next) => {
+      try {
+        if (await handleGlobalRedirect(req, res)) return;
+        const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+        const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+        const baseUrl = `${protocol}://${host}`;
+        const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const finalHtml = await injectSeoIntoHtml(transformed, {
+          type: 'author',
+          slug: req.params.slug || 'alif-sheen',
+          baseUrl,
+        });
+        res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+      } catch (e) {
+        next(e);
+      }
+    });
+
     app.get('/category/:slug', async (req, res, next) => {
       try {
         if (await handleGlobalRedirect(req, res)) return;
@@ -756,6 +794,19 @@ async function startServer() {
       const finalHtml = await injectSeoIntoHtml(distHtml, {
         type: 'affiliate',
         slug: req.params.slug,
+        baseUrl,
+      });
+      res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+    });
+    app.get(['/author', '/author/:slug'], async (req, res) => {
+      if (await handleGlobalRedirect(req, res)) return;
+      const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+      const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+      const baseUrl = `${protocol}://${host}`;
+      const distHtml = fs.readFileSync(resolveProdShellPath(), 'utf8');
+      const finalHtml = await injectSeoIntoHtml(distHtml, {
+        type: 'author',
+        slug: req.params.slug || 'alif-sheen',
         baseUrl,
       });
       res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);

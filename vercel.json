@@ -83,6 +83,14 @@
       "destination": "/api/render?type=page&slug=:slug"
     },
     {
+      "source": "/author",
+      "destination": "/api/render?type=author&slug=alif-sheen"
+    },
+    {
+      "source": "/author/:slug",
+      "destination": "/api/render?type=author&slug=:slug"
+    },
+    {
       "source": "/category/:slug",
       "destination": "/api/render?type=category&slug=:slug"
     },

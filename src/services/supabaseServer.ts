@@ -519,3 +519,30 @@ export async function fetchSupabaseAllCounts(): Promise<
   return { ok: true, counts };
 }
 
+export async function fetchSupabaseAllPostsRaw(
+  maxTotal = 2000
+): Promise<{ ok: true; rows: RawSupabaseRow[] } | { ok: false; error: string }> {
+  if (!isSupabaseConfigured()) return { ok: false, error: 'Supabase not configured' };
+
+  const pageSize = 200;
+  const collected: RawSupabaseRow[] = [];
+  let offset = 0;
+
+  while (collected.length < maxTotal) {
+    const res = await querySupabaseCollection(
+      'posts',
+      `order=updated_at.desc,doc_id.desc&limit=${pageSize}&offset=${offset}`
+    );
+    if (!res.ok) {
+      if (collected.length > 0) {
+        return { ok: true, rows: collected };
+      }
+      return res;
+    }
+    collected.push(...res.rows);
+    if (res.rows.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return { ok: true, rows: collected.slice(0, maxTotal) };
+}

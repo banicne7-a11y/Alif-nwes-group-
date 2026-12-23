@@ -15,6 +15,11 @@ import {
 } from 'lucide-react';
 import { db } from '../../services/db';
 import { Post, User } from '../../types';
+import {
+  DailyArticleBackupMeta,
+  downloadLatestOrSpecificBackup,
+  getLastDailyBackupMeta,
+} from '../../services/dailyBackup';
 
 interface DashboardViewProps {
   onNavigate: (view: string, subParam?: any) => void;
@@ -35,6 +40,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [categories, setCategories] = useState(db.getCategories());
   const [ads, setAds] = useState(db.getAds());
   const [subscribers, setSubscribers] = useState(db.getSubscribers());
+  const [dailyBackupMeta, setDailyBackupMeta] = useState<DailyArticleBackupMeta | null>(() =>
+    getLastDailyBackupMeta()
+  );
 
   // Listen for real-time DB changes or refreshes
   useEffect(() => {
@@ -45,13 +53,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setCategories([...db.getCategories()]);
       setAds([...db.getAds()]);
       setSubscribers([...db.getSubscribers()]);
+      setDailyBackupMeta(getLastDailyBackupMeta());
     };
 
     const unsub = db.subscribe(refreshData);
     window.addEventListener('storage', refreshData);
+    window.addEventListener('app:daily-backup-updated', refreshData);
     return () => {
       unsub();
       window.removeEventListener('storage', refreshData);
+      window.removeEventListener('app:daily-backup-updated', refreshData);
     };
   }, []);
 
@@ -184,6 +195,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             className="min-h-[44px] px-4 py-2 bg-white/10 hover:bg-white/20 text-white border border-white/15 rounded-xl text-xs font-bold transition-colors cursor-pointer"
           >
             🔥 Google Trends AI
+          </button>
+        </div>
+      </div>
+
+      {/* Daily Article Backup Summary Strip */}
+      <div className="bg-white rounded-2xl px-5 py-3.5 border border-emerald-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700">
+            <ShieldCheck className="w-4 h-4" />
+            Daily Article Backup
+          </span>
+          <span className="text-slate-600">
+            Last backup:{' '}
+            <strong className="text-slate-900">
+              {dailyBackupMeta ? dailyBackupMeta.backupDate : 'Pending today'}
+            </strong>
+          </span>
+          <span className="text-slate-300">·</span>
+          <span className="text-slate-600">
+            Articles:{' '}
+            <strong className="text-emerald-700">
+              {dailyBackupMeta ? dailyBackupMeta.articleCount : posts.length}
+            </strong>
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void downloadLatestOrSpecificBackup(dailyBackupMeta?.id)}
+            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold cursor-pointer"
+          >
+            Download JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('security')}
+            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold cursor-pointer"
+          >
+            Manage Backups
           </button>
         </div>
       </div>

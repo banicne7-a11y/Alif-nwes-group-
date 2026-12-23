@@ -37,6 +37,10 @@ import {
   sanitizeAffiliateProduct,
 } from './firestoreSync';
 import { DEFAULT_RANK_SEO_SETTINGS } from '../utils/rankSeo';
+import {
+  BUILTIN_CORRECTIONS_POLICY_PAGE,
+  BUILTIN_EDITORIAL_POLICY_PAGE,
+} from '../data/editorialContent';
 
 const STORAGE_KEY = 'alif_news_24_cms_db_v8';
 const PENDING_SYNC_KEY = 'alif_pending_cloud_sync_v1';
@@ -848,33 +852,7 @@ Our newsroom is built around clarity, reader utility, and factual integrity. We 
 - Editorial & Business Email: alifsheenshopping@gmail.com`,
     updatedAt: '2026-11-18',
   },
-  {
-    id: 'page-2',
-    title: 'Editorial Guidelines & Fact-Checking Policy',
-    slug: 'editorial-policy',
-    template: 'default',
-    status: 'published',
-    showInMenu: false,
-    showInFooter: true,
-    seoTitle: 'Editorial Policy & Fact-Checking Standards | Alif News 24',
-    seoDescription:
-      'Read Alif News 24 editorial independence guidelines, fact-checking workflow, AI-assisted drafting transparency, and corrections policy.',
-    content: `## Journalistic Independence
-Alif News 24, published by Alif Sheen Group, maintains strict separation between editorial decisions and advertising or commercial partnerships. Sponsored notices, advertisements, or affiliate placements never influence our news coverage or editorial conclusions.
-
-## Verification & Fact-Checking Process
-Before any story is published on https://www.official1.online, our editorial team follows a structured verification standard:
-- Primary Source Confirmation: Claims, statistics, and market figures are cross-checked against official government releases, regulatory filings, company disclosures, or established wire reports.
-- Clear Attribution: Quotes, projections, and third-party findings are explicitly attributed to their originating organization or spokesperson.
-- Context & Balance: Developing stories clearly distinguish verified facts from ongoing investigations or analyst commentary.
-
-## Use of AI-Assisted Editorial Tools
-Alif News 24 may use automated research and drafting tools to monitor public trend signals and structure initial outlines. However, no automated output is published without human editorial review, fact-checking, rewriting for clarity, and explicit approval by a human editor.
-
-## Corrections & Updates Policy
-Accuracy is an ongoing commitment. If an error of fact, spelling, or attribution is identified after publication, we correct the article promptly and clearly reflect the update date. Readers can report corrections directly to our editorial desk at alifsheenshopping@gmail.com.`,
-    updatedAt: '2026-11-18',
-  },
+  { ...BUILTIN_EDITORIAL_POLICY_PAGE },
   {
     id: 'page-3',
     title: 'Contact Us — Alif News 24',
@@ -998,6 +976,7 @@ References or outbound links to official reports, research studies, or external 
 If you have questions regarding this Disclaimer, email us at alifsheenshopping@gmail.com.`,
     updatedAt: '2026-11-18',
   },
+  { ...BUILTIN_CORRECTIONS_POLICY_PAGE },
   {
     id: 'page-7',
     title: 'Business & Finance — Markets, Economy & Corporate Coverage',
@@ -1368,7 +1347,9 @@ export const initialFooterConfig: FooterConfig = {
       title: 'Company & Legal',
       items: [
         { id: 'item-2-1', label: 'About Alif News 24', url: '/page/about-us' },
-        { id: 'item-2-2', label: 'Editorial & Fact-Check Policy', url: '/page/editorial-policy' },
+        { id: 'item-2-2', label: 'Editorial Policy', url: '/page/editorial-policy' },
+        { id: 'item-2-7', label: 'Corrections Policy', url: '/page/corrections-policy' },
+        { id: 'item-2-8', label: 'Alif Sheen (Chief Editor)', url: '/author/alif-sheen' },
         { id: 'item-2-3', label: 'Contact Us', url: '/page/contact' },
         { id: 'item-2-4', label: 'Privacy Policy', url: '/page/privacy-policy' },
         { id: 'item-2-5', label: 'Terms of Service', url: '/page/terms-of-service' },
@@ -3163,6 +3144,16 @@ class DatabaseService {
     this.logAction('Database Backup Created', `Created ${type} backup snapshot "${fileName}" (${newRecord.size})`, 'success');
     this.save();
     return newRecord;
+  }
+
+  public recordDailyArticleBackupMeta(backupDate: string, articleCount: number, fileName: string): void {
+    this.state.settings.lastBackupAt = `${backupDate} (${articleCount} articles)`;
+    this.logAction(
+      'Daily Article Backup',
+      `Saved downloadable article backup "${fileName}" (${articleCount} articles). Firebase untouched.`,
+      'success'
+    );
+    this.save();
   }
 
   public restoreBackup(jsonData: string): boolean {

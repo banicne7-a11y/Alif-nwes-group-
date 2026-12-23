@@ -3,6 +3,7 @@ import { invalidateSsrCache } from '../src/services/ssrSeoRenderer.js';
 import {
   fetchPendingSupabaseDocs,
   fetchSupabaseAllCounts,
+  fetchSupabaseAllPostsRaw,
   isSupabaseConfigured,
   markSupabaseDocsSynced,
   sanitizeCollection,
@@ -53,6 +54,33 @@ async function handleSupabaseSync(req: any, res: any) {
       }
       res.statusCode = 200;
       res.end(JSON.stringify({ ok: true, configured: true, counts: countsRes.counts }));
+      return;
+    }
+    if (action === 'backup_export') {
+      const postsRes = await fetchSupabaseAllPostsRaw(2000);
+      if (!postsRes.ok) {
+        res.statusCode = 502;
+        res.end(JSON.stringify({ ok: false, configured: true, error: postsRes.error }));
+        return;
+      }
+      const articles = postsRes.rows.map((r) => {
+        const data = r.data && typeof r.data === 'object' ? r.data : {};
+        return {
+          ...data,
+          id: data.id || r.doc_id || '',
+        };
+      });
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          ok: true,
+          configured: true,
+          source: 'supabase',
+          exportedAt: new Date().toISOString(),
+          count: articles.length,
+          articles,
+        })
+      );
       return;
     }
     const pending = await fetchPendingSupabaseDocs(40);

@@ -7,6 +7,7 @@ export type RouteInfo =
   | { type: 'country'; country: CountryRouteSlug }
   | { type: 'article'; slug: string; country?: CountryRouteSlug }
   | { type: 'page'; slug: string }
+  | { type: 'author'; slug: string }
   | { type: 'category'; slug: string }
   | { type: 'admin'; view: string; subParam?: any };
 
@@ -75,6 +76,12 @@ export function parseCurrentRoute(
     if (slug) {
       return { type: 'article', slug: decodeURIComponent(slug) };
     }
+  }
+
+  // Author routing: /author/:slug
+  if (lowerPath === '/author' || lowerPath.startsWith('/author/')) {
+    const slug = cleanPath.replace(/^\/author\/?/i, '').split('/')[0];
+    return { type: 'author', slug: decodeURIComponent(slug || 'alif-sheen').toLowerCase() };
   }
 
   // Custom Page routing: /page/:slug

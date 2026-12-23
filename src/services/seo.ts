@@ -338,7 +338,10 @@ export function applyPostSeoToHead(post: Post) {
   const settings = db.getSettings();
   const rankSeo = settings.rankSeo;
   const origin = window.location.origin;
-  const canonicalUrl = post.seo?.canonicalUrl?.trim() || `${origin}${getPostPublicPath(post)}`;
+  const normalizedOrigin = origin
+    .replace(/^http:\/\/(?:www\.)?official1\.online$/i, 'https://www.official1.online')
+    .replace(/^https?:\/\/official1\.online$/i, 'https://www.official1.online');
+  const canonicalUrl = `${normalizedOrigin}${getPostPublicPath(post)}`;
   const title = post.seo?.title?.trim() || post.title;
   const description =
     post.seo?.description?.trim() ||

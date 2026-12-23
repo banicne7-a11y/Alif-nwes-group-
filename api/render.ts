@@ -52,9 +52,11 @@ export default async function handler(req: any, res: any) {
 
     const rawType = String(req.query?.type || 'article').toLowerCase();
     const isPortfolio = rawType === 'portfolio' || requestPath.startsWith('/p/');
-    const type: 'article' | 'page' | 'country' | 'home' | 'affiliate' | 'category' =
+    const type: 'article' | 'page' | 'country' | 'home' | 'affiliate' | 'category' | 'author' =
       rawType === 'affiliate'
         ? 'affiliate'
+        : rawType === 'author'
+        ? 'author'
         : rawType === 'category'
         ? 'category'
         : rawType === 'page'

@@ -10,6 +10,11 @@ import {
   fetchSupabasePageBySlug,
   isSupabaseConfigured,
 } from './supabaseServer.js';
+import {
+  ALIF_SHEEN_AUTHOR,
+  BUILTIN_POLICY_PAGES_BY_SLUG,
+  isAlifSheenAuthor,
+} from '../data/editorialContent.js';
 
 function jsValueToFsField(val: any): Record<string, any> {
   if (val === null || val === undefined) return { nullValue: null };
@@ -694,6 +699,22 @@ async function fetchEntityBySlug(kind: 'article' | 'page', slug: string): Promis
     }
   }
 
+  const getBuiltinPolicyEntity = (): SeoEntity | null => {
+    if (kind !== 'page') return null;
+    const builtinPage = BUILTIN_POLICY_PAGES_BY_SLUG[slug.toLowerCase().trim()];
+    if (!builtinPage) return null;
+    return {
+      kind: 'page',
+      title: builtinPage.title,
+      seoTitle: builtinPage.seoTitle || builtinPage.title,
+      description: builtinPage.seoDescription || builtinPage.title,
+      slug: builtinPage.slug,
+      contentHtml: formatPlainTextHtml(builtinPage.content, builtinPage.title),
+      updatedAt: builtinPage.updatedAt,
+      hydrateRecord: { ...builtinPage },
+    };
+  };
+
   if (docs.length === 0) {
     try {
       docs = await queryFirestore({
@@ -722,11 +743,13 @@ async function fetchEntityBySlug(kind: 'article' | 'page', slug: string): Promis
         limit: 1,
       });
     } catch {
-      return cached?.entity || null;
+      return cached?.entity || getBuiltinPolicyEntity() || null;
     }
   }
 
   if (!docs || docs.length === 0) {
+    const builtin = getBuiltinPolicyEntity();
+    if (builtin) return builtin;
     // Cache missing/404 slugs for 10 min so crawler scans never repeat Firestore queries
     if (entityCache.size > 300) {
       const oldestKey = entityCache.keys().next().value;
@@ -887,6 +910,53 @@ const COUNTRY_META: Record<string, { label: string; title: string; desc: string 
     desc: 'Latest trending Australian news, economy, lifestyle, and national coverage on Alif News 24 Australia Edition.',
   },
 };
+
+function normalizeCanonicalUrl(
+  rawCanonical: string | undefined,
+  cleanBase: string,
+  fallbackCanonical: string,
+  enforceExactPath = false
+): string {
+  const cleanFallback = fallbackCanonical.split('#')[0].split('?')[0].replace(/\/+$/, '') || `${cleanBase}/`;
+  const raw = String(rawCanonical || '').trim();
+  if (!raw) return cleanFallback;
+
+  let candidate = raw
+    .replace(/^https?:\/\/(?:www\.)?alifnews24\.com/i, cleanBase)
+    .replace(/^http:\/\/(?:www\.)?official1\.online/i, 'https://www.official1.online')
+    .replace(/^https:\/\/official1\.online(?=\/|$)/i, 'https://www.official1.online');
+
+  if (candidate.startsWith('/')) {
+    candidate = `${cleanBase}${candidate}`;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return cleanFallback;
+    }
+    parsed.search = '';
+    parsed.hash = '';
+    const cleanedPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    const isInternalHost =
+      parsed.hostname.toLowerCase() === 'www.official1.online' ||
+      parsed.hostname.toLowerCase() === 'official1.online' ||
+      parsed.hostname.toLowerCase() === new URL(cleanBase).hostname.toLowerCase();
+
+    if (isInternalHost) {
+      if (cleanedPath === '/' && cleanFallback !== `${cleanBase}/`) {
+        return cleanFallback;
+      }
+      if (enforceExactPath) {
+        return cleanFallback;
+      }
+      return `${cleanBase}${cleanedPath}`;
+    }
+    return `${parsed.origin}${cleanedPath}`;
+  } catch {
+    return cleanFallback;
+  }
+}
 
 function resolveAbsoluteSocialImage(rawImg: string, cleanBase: string, fallbackImg?: string): string {
   const trimmed = String(rawImg || '').trim();
@@ -1343,7 +1413,7 @@ async function fetchPublishedAffiliateProducts(): Promise<
 export async function injectSeoIntoHtml(
   templateHtml: string,
   options: {
-    type: 'article' | 'page' | 'country' | 'home' | 'affiliate' | 'category';
+    type: 'article' | 'page' | 'country' | 'home' | 'affiliate' | 'category' | 'author';
     slug?: string;
     country?: string;
     baseUrl: string;
@@ -1352,6 +1422,7 @@ export async function injectSeoIntoHtml(
 ): Promise<string> {
   const cleanBase = options.baseUrl
     .replace(/\/+$/, '')
+    .replace(/^http:\/\/(?:www\.)?official1\.online$/i, 'https://www.official1.online')
     .replace(/^https?:\/\/official1\.online$/i, 'https://www.official1.online');
   const countryKey = (options.country || '').toLowerCase().trim();
   const [entity, siteCfg, countryPosts, affiliateItems, categoryData] = await Promise.all([
@@ -1361,7 +1432,7 @@ export async function injectSeoIntoHtml(
     fetchSiteConfig(),
     options.type === 'country' && countryKey
       ? fetchCountryPosts(countryKey)
-      : options.type === 'home'
+      : options.type === 'home' || options.type === 'author'
       ? fetchCountryPosts('global')
       : Promise.resolve([]),
     options.type === 'affiliate' ? fetchPublishedAffiliateProducts() : Promise.resolve([]),
@@ -1486,8 +1557,10 @@ export async function injectSeoIntoHtml(
           <a href="/canada">Canada Edition</a>
           <a href="/australia">Australia Edition</a>
           <a href="/affiliated-produts">Amazon Products</a>
+          <a href="/author/alif-sheen">Alif Sheen</a>
           <a href="/page/about-us">About Us</a>
           <a href="/page/editorial-policy">Editorial Policy</a>
+          <a href="/page/corrections-policy">Corrections Policy</a>
           <a href="/page/contact">Contact</a>
           <a href="/page/privacy-policy">Privacy Policy</a>
         </nav>
@@ -1863,7 +1936,104 @@ export async function injectSeoIntoHtml(
     return html;
   }
 
+  if (options.type === 'author') {
+    const authorSlug = (options.slug || ALIF_SHEEN_AUTHOR.slug).toLowerCase().trim() || ALIF_SHEEN_AUTHOR.slug;
+    const isAlif = authorSlug === ALIF_SHEEN_AUTHOR.slug || authorSlug.includes('alif');
+    const authorName = isAlif ? ALIF_SHEEN_AUTHOR.name : authorSlug.replace(/-/g, ' ');
+    const authorCanonical = `${cleanBase}/author/${encodeURIComponent(isAlif ? ALIF_SHEEN_AUTHOR.slug : authorSlug)}`;
+    const authorTitle = `${authorName} — ${isAlif ? ALIF_SHEEN_AUTHOR.role : 'Contributor'} | ${siteCfg.siteName}`;
+    const authorDesc = isAlif ? ALIF_SHEEN_AUTHOR.bio : `Articles published by ${authorName} on ${siteCfg.siteName}.`;
+    const authorPosts = countryPosts.filter((p) => {
+      const aName = String(p.hydrateRecord?.author?.name || '');
+      return isAlif ? isAlifSheenAuthor(aName) : aName.toLowerCase().includes(authorName.toLowerCase());
+    });
+
+    html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(authorTitle)}</title>`);
+    html = html.replace(
+      /<meta\s+name="description"[^>]*>/i,
+      `<meta name="description" content="${escapeHtml(authorDesc.slice(0, 160))}" />`
+    );
+    html = injectSocialMetaTags(html, {
+      title: authorName,
+      description: authorDesc.slice(0, 160),
+      canonicalUrl: authorCanonical,
+      ogImage: siteCfg.defaultOgImage,
+      ogType: 'website',
+      robots: defaultRobots,
+      twitterHandle: siteCfg.twitterHandle,
+    });
+
+    const personJsonLd = {
+      '@context': 'https://schema.org',
+      '@type': 'Person',
+      name: authorName,
+      jobTitle: isAlif ? ALIF_SHEEN_AUTHOR.role : 'Contributor',
+      description: authorDesc,
+      url: authorCanonical,
+      worksFor: {
+        '@type': 'NewsMediaOrganization',
+        name: siteCfg.siteName,
+        url: cleanBase,
+      },
+    };
+    html = html.replace(
+      /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
+      `<script type="application/ld+json">\n    ${JSON.stringify(personJsonLd)}\n    </script>`
+    );
+
+    if (authorPosts.length > 0) {
+      const ssrScript = `<script id="alif-ssr-state" type="application/json">${serializeSafeJsonForHtml({
+        posts: authorPosts.map((p) => p.hydrateRecord),
+      })}</script>`;
+      html = html.replace(/<\/head>/i, `    ${ssrScript}\n  </head>`);
+    }
+
+    const authorListHtml = authorPosts
+      .map((p) => {
+        const href =
+          p.targetCountry === 'usa' || p.targetCountry === 'uk' || p.targetCountry === 'canada' || p.targetCountry === 'australia'
+            ? `/${p.targetCountry}/${encodeURIComponent(p.slug)}`
+            : `/news/${encodeURIComponent(p.slug)}`;
+        return `<li style="margin-bottom:16px;"><a href="${escapeHtml(href)}" style="font-size:18px;font-weight:700;color:#0f172a;text-decoration:none;">${escapeHtml(p.title)}</a><p style="margin:4px 0 0;color:#475569;font-size:14px;">${escapeHtml(p.excerpt)}</p></li>`;
+      })
+      .join('\n');
+
+    const authorBody = `
+    <div id="root">
+      <main style="max-width:820px;margin:40px auto;padding:0 20px;font-family:Georgia,serif;color:#0f172a;line-height:1.6;">
+        <p style="font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#dc2626;font-weight:700;">Author Profile · ${escapeHtml(siteCfg.siteName)}</p>
+        <h1 style="font-size:32px;line-height:1.25;margin:8px 0 6px;">${escapeHtml(authorName)}</h1>
+        <p style="font-size:14px;color:#64748b;margin:0 0 16px;">${escapeHtml(isAlif ? ALIF_SHEEN_AUTHOR.role : 'Contributor')} · Alif Sheen Group</p>
+        <p style="font-size:16px;color:#334155;margin-bottom:28px;">${escapeHtml(authorDesc)}</p>
+        <h2 style="font-size:20px;margin-bottom:14px;">Articles by ${escapeHtml(authorName)}</h2>
+        <ul style="list-style:none;padding:0;margin:0;">${authorListHtml}</ul>
+      </main>
+    </div>`;
+    html = html.replace(/<div\s+id="root"\s*><\/div>/i, authorBody);
+    return html;
+  }
+
   if (!entity) {
+    // Always output an exact self-referencing canonical URL even if a DB outage/429 prevents loading full article data
+    const safeSlug = (options.slug || '').trim();
+    if (safeSlug) {
+      const fallbackPath =
+        options.type === 'page'
+          ? `/page/${encodeURIComponent(safeSlug)}`
+          : countryKey === 'usa' || countryKey === 'uk' || countryKey === 'canada' || countryKey === 'australia'
+          ? `/${countryKey}/${encodeURIComponent(safeSlug)}`
+          : `/news/${encodeURIComponent(safeSlug)}`;
+      const fallbackCanonical = `${cleanBase}${fallbackPath}`;
+      html = injectSocialMetaTags(html, {
+        title: siteCfg.siteName,
+        description: siteCfg.homeSeoDescription,
+        canonicalUrl: fallbackCanonical,
+        ogImage: siteCfg.defaultOgImage,
+        ogType: options.type === 'article' ? 'article' : 'website',
+        robots: defaultRobots,
+        twitterHandle: siteCfg.twitterHandle,
+      });
+    }
     return html;
   }
 
@@ -1884,7 +2054,12 @@ export async function injectSeoIntoHtml(
         : `${cleanBase}/news/${encodeURIComponent(entity.slug)}`
       : `${cleanBase}/page/${encodeURIComponent(entity.slug)}`;
 
-  const canonicalUrl = entity.canonicalUrl?.trim() || defaultCanonical;
+  const canonicalUrl = normalizeCanonicalUrl(
+    entity.canonicalUrl,
+    cleanBase,
+    defaultCanonical,
+    entity.kind === 'article'
+  );
   const pageTitleCore = entity.seoTitle?.trim() || entity.title;
   const fullTitle = `${pageTitleCore} ${siteCfg.titleSeparator} ${siteCfg.siteName}`;
   const ogImage = resolveAbsoluteSocialImage(entity.ogImage || entity.image || '', cleanBase, siteCfg.defaultOgImage);
@@ -1960,7 +2135,8 @@ export async function injectSeoIntoHtml(
         author: [
           {
             '@type': 'Person',
-            name: entity.authorName || siteCfg.siteName,
+            name: entity.authorName || ALIF_SHEEN_AUTHOR.name,
+            ...(isAlifSheenAuthor(entity.authorName) ? { url: `${cleanBase}/author/alif-sheen` } : {}),
           },
         ],
         publisher: {
@@ -2046,6 +2222,7 @@ export async function injectSeoIntoHtml(
         <article>
           <p style="font-size:12px;text-transform:uppercase;letter-spacing:0.08em;color:#dc2626;font-weight:700;">${escapeHtml(siteCfg.siteName)}</p>
           <h1 style="font-size:32px;line-height:1.25;margin:10px 0 14px;">${escapeHtml(entity.title)}</h1>
+          ${entity.kind === 'article' ? `<p style="font-size:14px;color:#475569;margin:0 0 16px;">By <a href="/author/alif-sheen" style="color:#0f172a;font-weight:700;text-decoration:underline;">${escapeHtml(entity.authorName || ALIF_SHEEN_AUTHOR.name)}</a></p>` : ''}
           ${entity.subtitle ? `<p style="font-size:18px;color:#475569;margin-bottom:20px;">${escapeHtml(entity.subtitle)}</p>` : ''}
           ${entity.image ? `<img src="${escapeHtml(entity.image)}" alt="${escapeHtml(entity.imageAlt || entity.title)}" style="max-width:100%;height:auto;border-radius:12px;margin-bottom:24px;" />` : ''}
           <div>${entity.contentHtml || `<p>${escapeHtml(entity.description)}</p>`}</div>

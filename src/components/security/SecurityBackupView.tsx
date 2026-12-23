@@ -25,6 +25,13 @@ import {
   MigrationProgress,
   verifyFirebaseAndSupabaseCounts,
 } from '../../services/supabaseMigration';
+import {
+  DailyArticleBackupMeta,
+  downloadLatestOrSpecificBackup,
+  getLastDailyBackupMeta,
+  listDailyArticleBackups,
+  runDailyArticlesBackup,
+} from '../../services/dailyBackup';
 
 export const SecurityBackupView: React.FC = () => {
   const [backups, setBackups] = useState<BackupRecord[]>(db.getBackups());
@@ -46,6 +53,69 @@ export const SecurityBackupView: React.FC = () => {
   const [verifyingCounts, setVerifyingCounts] = useState(false);
   const [includeMediaInCopy, setIncludeMediaInCopy] = useState(false);
   const [countError, setCountError] = useState<string | null>(null);
+  const [dailyMeta, setDailyMeta] = useState<DailyArticleBackupMeta | null>(() => getLastDailyBackupMeta());
+  const [dailySnapshots, setDailySnapshots] = useState<DailyArticleBackupMeta[]>([]);
+  const [runningArticleBackup, setRunningArticleBackup] = useState(false);
+  const [includeFirebaseInBackup, setIncludeFirebaseInBackup] = useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    const loadDaily = () => {
+      setDailyMeta(getLastDailyBackupMeta());
+      listDailyArticleBackups()
+        .then((items) => {
+          if (active) setDailySnapshots(items);
+        })
+        .catch(() => {});
+    };
+    loadDaily();
+    window.addEventListener('app:daily-backup-updated', loadDaily);
+    return () => {
+      active = false;
+      window.removeEventListener('app:daily-backup-updated', loadDaily);
+    };
+  }, []);
+
+  const handleRunDailyArticleBackup = async (autoDownload = false) => {
+    if (runningArticleBackup) return;
+    setRunningArticleBackup(true);
+    try {
+      const res = await runDailyArticlesBackup({
+        trigger: 'manual',
+        includeFirebase: includeFirebaseInBackup,
+        autoDownload,
+      });
+      if (!res.ok) {
+        toast.error(res.error);
+      } else {
+        setDailyMeta(res.meta);
+        const list = await listDailyArticleBackups();
+        setDailySnapshots(list);
+        refreshState();
+        toast.success(
+          res.meta.firebaseQuotaHit
+            ? `Backed up ${res.meta.articleCount} articles (${res.meta.sourceSummary}). Firebase hit 429 limit — Firebase data untouched.`
+            : `Backup saved: ${res.meta.fileName} (${res.meta.articleCount} articles)!`
+        );
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Article backup failed');
+    } finally {
+      setRunningArticleBackup(false);
+    }
+  };
+
+  const handleDownloadDailySnapshot = async (id?: string) => {
+    const ok = await downloadLatestOrSpecificBackup(id);
+    if (ok) {
+      const list = await listDailyArticleBackups();
+      setDailyMeta(getLastDailyBackupMeta());
+      setDailySnapshots(list);
+      toast.success('Article backup JSON downloaded!');
+    } else {
+      toast.error('No articles available to download yet.');
+    }
+  };
 
   const handleVerifyCounts = async () => {
     setVerifyingCounts(true);
@@ -239,6 +309,121 @@ export const SecurityBackupView: React.FC = () => {
           <span>{statusMessage}</span>
         </div>
       )}
+
+      {/* Automatic Daily Article Backup Card */}
+      <div className="bg-white p-6 rounded-2xl border border-emerald-200 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <FileJson className="w-5 h-5 text-emerald-600" />
+              <h2 className="font-extrabold text-base text-slate-900">
+                Automatic Daily Article Backup
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Automatically saves all articles to a dated JSON file once per day when Admin opens. Strictly read-only — never deletes Firebase data.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={runningArticleBackup}
+              onClick={() => handleRunDailyArticleBackup(true)}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{runningArticleBackup ? 'Backing up...' : 'Backup & Download Now'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={runningArticleBackup}
+              onClick={() => handleDownloadDailySnapshot(dailyMeta?.id)}
+              className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+            >
+              Download Latest
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+          <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
+            <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Last Backup Date</p>
+            <p className="text-base font-extrabold text-slate-900">
+              {dailyMeta ? dailyMeta.backupDate : 'Not backed up yet'}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {dailyMeta ? new Date(dailyMeta.createdAt).toLocaleString() : 'Runs automatically today'}
+            </p>
+          </div>
+          <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
+            <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Articles Backed Up</p>
+            <p className="text-base font-extrabold text-emerald-700">
+              {dailyMeta ? `${dailyMeta.articleCount} articles` : `${db.getPosts().length} in cache`}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {dailyMeta ? `Source: ${dailyMeta.sourceSummary}` : 'Supabase + CMS cache'}
+            </p>
+          </div>
+          <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
+            <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Latest File</p>
+            <p className="font-mono font-bold text-slate-800 truncate">
+              {dailyMeta ? dailyMeta.fileName : 'alif-news-24-articles-backup-YYYY-MM-DD.json'}
+            </p>
+            <p className="text-[11px] text-slate-500">
+              {dailyMeta ? `${dailyMeta.sizeLabel} · ${dailyMeta.trigger}` : 'Ready to generate'}
+            </p>
+          </div>
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={includeFirebaseInBackup}
+            onChange={(e) => setIncludeFirebaseInBackup(e.target.checked)}
+            disabled={runningArticleBackup}
+            className="rounded-sm border-slate-300 text-emerald-600 focus:ring-emerald-500"
+          />
+          <span>Also include read-only Firebase pull on manual backup (uses Firebase read units; stops on 429; never deletes data)</span>
+        </label>
+
+        {dailySnapshots.length > 0 && (
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 text-slate-600 font-bold">
+                <tr>
+                  <th className="px-3 py-2">Date</th>
+                  <th className="px-3 py-2">File Name</th>
+                  <th className="px-3 py-2 text-right">Articles</th>
+                  <th className="px-3 py-2">Source</th>
+                  <th className="px-3 py-2 text-right">Size</th>
+                  <th className="px-3 py-2 text-right">Download</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {dailySnapshots.map((snap) => (
+                  <tr key={snap.id} className="hover:bg-slate-50/70">
+                    <td className="px-3 py-2 font-semibold text-slate-800">{snap.backupDate}</td>
+                    <td className="px-3 py-2 font-mono text-slate-700 truncate max-w-[260px]">{snap.fileName}</td>
+                    <td className="px-3 py-2 text-right font-bold text-emerald-700">{snap.articleCount}</td>
+                    <td className="px-3 py-2 text-slate-600">{snap.sourceSummary}</td>
+                    <td className="px-3 py-2 text-right font-mono text-slate-600">{snap.sizeLabel}</td>
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadDailySnapshot(snap.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 rounded-lg font-bold cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>JSON</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       {/* Firebase -> Supabase Full Mirror & Count Verification (Read-only on Firebase) */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">

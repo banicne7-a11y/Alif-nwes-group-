@@ -30,7 +30,9 @@ import { db } from '../../services/db';
 import { api } from '../../services/api';
 import { Post, Comment, Page, AdPlacement, TargetCountry, AffiliateProduct } from '../../types';
 import { AffiliateStoreView } from './AffiliateStoreView';
+import { AuthorProfileView } from './AuthorProfileView';
 import { navigateTo, replaceRoute, parseCurrentRoute } from '../../services/router';
+import { ALIF_SHEEN_AUTHOR, BUILTIN_POLICY_PAGES_BY_SLUG } from '../../data/editorialContent';
 import {
   COUNTRY_EDITIONS,
   doesPostBelongToEdition,
@@ -89,6 +91,10 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
     const r = parseCurrentRoute();
     return r.type === 'affiliate' ? r.productSlug || null : null;
   });
+  const [activeAuthorSlug, setActiveAuthorSlug] = useState<string | null>(() => {
+    const r = parseCurrentRoute();
+    return r.type === 'author' ? r.slug : null;
+  });
   const [settings, setSettings] = useState(() => db.getSettings());
   const [footerConfig, setFooterConfig] = useState(() => db.getFooterConfig());
   const [commentsList, setCommentsList] = useState<Comment[]>(() => db.getComments().filter((c) => c.status === 'approved'));
@@ -145,6 +151,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
   const handleOpenArticle = (post: Post) => {
     setIsAffiliateRoute(false);
+    setActiveAuthorSlug(null);
     setActiveArticle(post);
     setActivePage(null);
     if (post.targetCountry && isCountryEditionSlug(post.targetCountry)) {
@@ -155,8 +162,23 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleOpenAuthor = (authorSlug: string = ALIF_SHEEN_AUTHOR.slug) => {
+    const clean = (authorSlug || ALIF_SHEEN_AUTHOR.slug).toLowerCase().trim();
+    setIsAffiliateRoute(false);
+    setActiveArticle(null);
+    setActivePage(null);
+    setActiveAuthorSlug(clean);
+    navigateTo(`/author/${encodeURIComponent(clean)}`);
+    updatePageSeo({
+      title: `${ALIF_SHEEN_AUTHOR.name} — ${ALIF_SHEEN_AUTHOR.role}`,
+      description: ALIF_SHEEN_AUTHOR.bio,
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleOpenAffiliateStore = () => {
     setIsAffiliateRoute(true);
+    setActiveAuthorSlug(null);
     setSelectedAffiliateSlug(null);
     setActiveArticle(null);
     setActivePage(null);
@@ -382,12 +404,20 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
       const route = parseCurrentRoute();
       if (route.type === 'affiliate') {
         setIsAffiliateRoute(true);
+        setActiveAuthorSlug(null);
         setSelectedAffiliateSlug(route.productSlug || null);
+        setActiveArticle(null);
+        setActivePage(null);
+        setRouteResolving(false);
+      } else if (route.type === 'author') {
+        setIsAffiliateRoute(false);
+        setActiveAuthorSlug(route.slug);
         setActiveArticle(null);
         setActivePage(null);
         setRouteResolving(false);
       } else if (route.type === 'article') {
         setIsAffiliateRoute(false);
+        setActiveAuthorSlug(null);
         const foundPost = latestPosts.find((p) => p.slug === route.slug || p.id === route.slug);
         if (foundPost) {
           setActiveArticle(foundPost);
@@ -400,13 +430,17 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         }
       } else if (route.type === 'country') {
         setIsAffiliateRoute(false);
+        setActiveAuthorSlug(null);
         setActiveCountry(route.country);
         setActiveArticle(null);
         setActivePage(null);
         setRouteResolving(false);
       } else if (route.type === 'page') {
         setIsAffiliateRoute(false);
-        const foundPage = latestPages.find((p) => p.slug === route.slug || p.id === route.slug);
+        setActiveAuthorSlug(null);
+        const foundPage =
+          latestPages.find((p) => p.slug === route.slug || p.id === route.slug) ||
+          BUILTIN_POLICY_PAGES_BY_SLUG[route.slug.toLowerCase().trim()];
         if (foundPage) {
           setActivePage(foundPage);
           setActiveArticle(null);
@@ -414,6 +448,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         }
       } else if (route.type === 'category') {
         setIsAffiliateRoute(false);
+        setActiveAuthorSlug(null);
         const matchedCat = latestCats.find(
           (c) => c.slug.toLowerCase() === route.slug.toLowerCase() || c.name.toLowerCase() === route.slug.toLowerCase()
         );
@@ -423,6 +458,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         setRouteResolving(false);
       } else {
         setIsAffiliateRoute(false);
+        setActiveAuthorSlug(null);
         setRouteResolving(false);
       }
 
@@ -621,6 +657,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
   const handleSelectCountryEdition = (country: TargetCountry) => {
     setIsAffiliateRoute(false);
+    setActiveAuthorSlug(null);
     setSelectedCategory('all');
     setActiveArticle(null);
     setActivePage(null);
@@ -640,6 +677,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
   const handleSelectHome = () => {
     setIsAffiliateRoute(false);
+    setActiveAuthorSlug(null);
     setSelectedCategory('all');
     setActiveArticle(null);
     setActivePage(null);
@@ -655,6 +693,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
   const handleSelectCategory = (catName: string) => {
     setIsAffiliateRoute(false);
+    setActiveAuthorSlug(null);
     setActiveArticle(null);
     setActivePage(null);
     if (catName.toLowerCase() === 'all') {
@@ -672,6 +711,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
   const handleSelectPage = (page: Page) => {
     setIsAffiliateRoute(false);
+    setActiveAuthorSlug(null);
     setActivePage(page);
     setActiveArticle(null);
     navigateTo('/page/' + page.slug);
@@ -705,9 +745,16 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
       handleSelectCategory(matched ? matched.name : slug);
       return;
     }
+    if (cleanUrl.startsWith('/author/') || cleanUrl === '/author') {
+      const slug = cleanUrl.replace(/^\/author\/?/, '').split('/')[0] || ALIF_SHEEN_AUTHOR.slug;
+      handleOpenAuthor(slug);
+      return;
+    }
     if (cleanUrl.startsWith('/page/')) {
       const slug = cleanUrl.replace(/^\/page\//, '').split('/')[0];
-      const matched = pages.find((p) => p.slug === slug || p.id === slug);
+      const matched =
+        pages.find((p) => p.slug === slug || p.id === slug) ||
+        BUILTIN_POLICY_PAGES_BY_SLUG[slug.toLowerCase().trim()];
       if (matched) {
         handleSelectPage(matched);
         return;
@@ -755,15 +802,12 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
     if (initialPost) {
       setActiveArticle(initialPost);
       setActivePage(null);
-      updatePageSeo({
-        title: initialPost.title,
-        description: initialPost.excerpt,
-        ogImage: initialPost.featuredImage,
-        ogType: 'article',
-      });
+      setActiveAuthorSlug(null);
+      applyPostSeoToHead(initialPost);
     } else if (initialPage) {
       setActivePage(initialPage);
       setActiveArticle(null);
+      setActiveAuthorSlug(null);
       updatePageSeo({
         title: initialPage.seoTitle || initialPage.title,
         description: initialPage.seoDescription || initialPage.title,
@@ -775,18 +819,25 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         if (found) {
           setActiveArticle(found);
           setActivePage(null);
-          updatePageSeo({
-            title: found.title,
-            description: found.excerpt,
-            ogImage: found.featuredImage,
-            ogType: 'article',
-          });
+          setActiveAuthorSlug(null);
+          applyPostSeoToHead(found);
         }
+      } else if (route.type === 'author') {
+        setActiveAuthorSlug(route.slug);
+        setActiveArticle(null);
+        setActivePage(null);
+        updatePageSeo({
+          title: `${ALIF_SHEEN_AUTHOR.name} — ${ALIF_SHEEN_AUTHOR.role}`,
+          description: ALIF_SHEEN_AUTHOR.bio,
+        });
       } else if (route.type === 'page') {
-        const found = db.getPages().find((p) => p.slug === route.slug || p.id === route.slug);
+        const found =
+          db.getPages().find((p) => p.slug === route.slug || p.id === route.slug) ||
+          BUILTIN_POLICY_PAGES_BY_SLUG[route.slug.toLowerCase().trim()];
         if (found) {
           setActivePage(found);
           setActiveArticle(null);
+          setActiveAuthorSlug(null);
           updatePageSeo({
             title: found.seoTitle || found.title,
             description: found.seoDescription || found.title,
@@ -850,20 +901,22 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         });
       } else if (route.type === 'article') {
         setIsAffiliateRoute(false);
+        setActiveAuthorSlug(null);
         const found = latestPosts.find((p) => p.slug === route.slug || p.id === route.slug);
         if (found) {
           setActiveArticle(found);
           setActivePage(null);
           if (route.country) setActiveCountry(route.country);
-          updatePageSeo({
-            title: found.title,
-            description: found.excerpt,
-            ogImage: found.featuredImage,
-            ogType: 'article',
-          });
+          applyPostSeoToHead(found);
         }
+      } else if (route.type === 'author') {
+        setIsAffiliateRoute(false);
+        setActiveAuthorSlug(route.slug);
+        setActiveArticle(null);
+        setActivePage(null);
       } else if (route.type === 'country') {
         setIsAffiliateRoute(false);
+        setActiveAuthorSlug(null);
         setActiveCountry(route.country);
         setSelectedCategory('all');
         setActiveArticle(null);
@@ -871,7 +924,10 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         updatePageSeo({ title: COUNTRY_EDITIONS[route.country].tagline });
       } else if (route.type === 'page') {
         setIsAffiliateRoute(false);
-        const found = latestPages.find((p) => p.slug === route.slug || p.id === route.slug);
+        setActiveAuthorSlug(null);
+        const found =
+          latestPages.find((p) => p.slug === route.slug || p.id === route.slug) ||
+          BUILTIN_POLICY_PAGES_BY_SLUG[route.slug.toLowerCase().trim()];
         if (found) {
           setActivePage(found);
           setActiveArticle(null);
@@ -882,12 +938,14 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         }
       } else if (route.type === 'category') {
         setIsAffiliateRoute(false);
+        setActiveAuthorSlug(null);
         setSelectedCategory(route.slug);
         setActiveArticle(null);
         setActivePage(null);
         updatePageSeo({ title: `${route.slug.toUpperCase()} News` });
       } else if (route.type === 'home') {
         setIsAffiliateRoute(false);
+        setActiveAuthorSlug(null);
         setActiveCountry('global');
         setActiveArticle(null);
         setActivePage(null);
@@ -1458,7 +1516,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
         />
 
         {/* VIEW 0: DIRECT LINK LOADING SKELETON (While resolving /news/... or /page/... from Firestore) */}
-        {routeResolving && !activePage && !activeArticle && !isAffiliateRoute ? (
+        {routeResolving && !activePage && !activeArticle && !isAffiliateRoute && !activeAuthorSlug ? (
           <div className="max-w-4xl mx-auto py-12 space-y-6 animate-pulse">
             <div className="h-4 w-32 bg-slate-200 dark:bg-slate-800 rounded" />
             <div className="h-10 w-3/4 bg-slate-200 dark:bg-slate-800 rounded-lg" />
@@ -1469,6 +1527,14 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
               <div className="h-4 w-4/6 bg-slate-200 dark:bg-slate-800 rounded" />
             </div>
           </div>
+        ) : activeAuthorSlug ? (
+          <AuthorProfileView
+            posts={posts}
+            authorSlug={activeAuthorSlug}
+            darkMode={darkMode}
+            onSelectArticle={handleOpenArticle}
+            onBackHome={handleSelectHome}
+          />
         ) : isAffiliateRoute ? (
           <AffiliateStoreView
             products={affiliateProducts}
@@ -1753,28 +1819,37 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
 
                 {/* Clean Author Byline & Share Strip */}
                 <div className="flex flex-wrap items-center justify-between gap-4 py-4 border-y border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center gap-3">
+                  <a
+                    href={ALIF_SHEEN_AUTHOR.path}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                        e.preventDefault();
+                        handleOpenAuthor(ALIF_SHEEN_AUTHOR.slug);
+                      }
+                    }}
+                    className="flex items-center gap-3 group cursor-pointer"
+                  >
                     {activeArticle.author?.avatar ? (
                       <img
                         src={activeArticle.author.avatar}
                         alt={activeArticle.author.name}
                         referrerPolicy="no-referrer"
-                        className="w-10 h-10 rounded-full object-cover ring-1 ring-slate-200 dark:ring-slate-700"
+                        className="w-10 h-10 rounded-full object-cover ring-1 ring-slate-200 dark:ring-slate-700 group-hover:ring-red-500 transition-all"
                       />
                     ) : (
-                      <div className="w-10 h-10 rounded-full bg-slate-900 text-white flex items-center justify-center font-bold text-sm">
+                      <div className="w-10 h-10 rounded-full bg-slate-900 text-white flex items-center justify-center font-bold text-sm group-hover:bg-red-700 transition-colors">
                         {(activeArticle.author?.name || 'A').charAt(0)}
                       </div>
                     )}
                     <div className="text-xs leading-snug">
-                      <p className="font-bold text-slate-900 dark:text-white">
-                        By {activeArticle.author?.name || 'Alif News 24 Desk'}
+                      <p className="font-bold text-slate-900 dark:text-white group-hover:text-red-600 transition-colors underline-offset-2 group-hover:underline">
+                        By {activeArticle.author?.name || ALIF_SHEEN_AUTHOR.name}
                       </p>
                       <p className="text-slate-500 dark:text-slate-400">
-                        {activeArticle.author?.role || 'Correspondent'} · Alif News 24
+                        {activeArticle.author?.role || 'Chief Editor'} · Alif News 24
                       </p>
                     </div>
-                  </div>
+                  </a>
 
                   <button
                     type="button"
@@ -2690,8 +2765,64 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
                     );
                   })}
                 {col.id === 'col-2' &&
+                  !col.items.some((it) => it.url.includes('editorial-policy')) && (
+                    <a
+                      href="/page/editorial-policy"
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          handleSelectPage(
+                            pages.find((p) => p.slug === 'editorial-policy') ||
+                              BUILTIN_POLICY_PAGES_BY_SLUG['editorial-policy']
+                          );
+                        }
+                      }}
+                      className="block text-left hover:text-red-600 transition-colors cursor-pointer"
+                    >
+                      Editorial Policy
+                    </a>
+                  )}
+                {col.id === 'col-2' &&
+                  !col.items.some((it) => it.url.includes('corrections-policy')) && (
+                    <a
+                      href="/page/corrections-policy"
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          handleSelectPage(
+                            pages.find((p) => p.slug === 'corrections-policy') ||
+                              BUILTIN_POLICY_PAGES_BY_SLUG['corrections-policy']
+                          );
+                        }
+                      }}
+                      className="block text-left hover:text-red-600 transition-colors cursor-pointer"
+                    >
+                      Corrections Policy
+                    </a>
+                  )}
+                {col.id === 'col-2' &&
+                  !col.items.some((it) => it.url.includes('/author/alif-sheen')) && (
+                    <a
+                      href="/author/alif-sheen"
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                          e.preventDefault();
+                          handleOpenAuthor(ALIF_SHEEN_AUTHOR.slug);
+                        }
+                      }}
+                      className="block text-left hover:text-red-600 transition-colors cursor-pointer"
+                    >
+                      Alif Sheen (Chief Editor)
+                    </a>
+                  )}
+                {col.id === 'col-2' &&
                   footerPages
-                    .filter((fp) => !col.items.some((it) => it.url.includes(fp.slug)))
+                    .filter(
+                      (fp) =>
+                        fp.slug !== 'editorial-policy' &&
+                        fp.slug !== 'corrections-policy' &&
+                        !col.items.some((it) => it.url.includes(fp.slug))
+                    )
                     .map((page) => (
                       <a
                         key={page.id}
