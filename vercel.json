@@ -235,8 +235,16 @@
       "destination": "/api/render?type=legacy&legacyPath=/:year/:month/:legacySlug"
     },
     {
-      "source": "/((?!api/|media/|app-shell\\.html|index\\.html).*)",
+      "source": "/admin",
       "destination": "/app-shell.html"
+    },
+    {
+      "source": "/admin/:path*",
+      "destination": "/app-shell.html"
+    },
+    {
+      "source": "/((?!api/|media/|assets/|app-shell\\.html|index\\.html|favicon\\.svg|favicon\\.ico|ads\\.txt|robots\\.txt|sitemap\\.xml|google-news-sitemap\\.xml|manifest\\.json|google[a-zA-Z0-9]+\\.html$|.*\\.(?:js|mjs|css|map|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|json|xml|txt)$).*)",
+      "destination": "/api/render?type=gone404"
     }
   ]
 }

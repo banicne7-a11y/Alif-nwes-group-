@@ -889,6 +889,24 @@ export async function getCanonicalArticlePathIfMismatched(
   return null;
 }
 
+export async function doesPublicEntityExist(
+  kind: 'article' | 'page',
+  slug: string
+): Promise<'found' | 'missing' | 'unknown'> {
+  const cleanSlug = String(slug || '').trim();
+  if (!cleanSlug) return 'missing';
+  const entity = await fetchEntityBySlug(kind, cleanSlug);
+  if (entity) return 'found';
+  const cacheEntry = entityCache.get(`${kind}:${cleanSlug}`);
+  if (cacheEntry && cacheEntry.entity === null) return 'missing';
+  return 'unknown';
+}
+
+const EXPLICIT_LEGACY_REDIRECTS: Record<string, string> = {
+  '/2026/12/christmas-eve-supermoon-december-24-moon.html': '/australia/christmas-eve-supermoon',
+  '/2026/12/manchester-united-crisis-old-trafford-chaos.html': '/uk/manchester-united-crisis-fans-protest-2026',
+};
+
 const LEGACY_ARCHIVE_PATH_REGEX = /^\/(\d{4})\/(\d{2})\/([a-zA-Z0-9._-]+?)(?:\.html?)?\/?$/i;
 
 const LEGACY_STOPWORDS = new Set([
@@ -1067,6 +1085,13 @@ export async function resolveLegacyHtmlRedirect(
   requestPath: string
 ): Promise<{ status: 301 | 302; location: string } | null> {
   const cleanPath = (requestPath || '/').split('?')[0];
+  const lowerClean = cleanPath.toLowerCase().replace(/\/+$/, '') || '/';
+
+  // Pass 0: Explicit known Search Console legacy URL -> current canonical article URL
+  if (EXPLICIT_LEGACY_REDIRECTS[lowerClean]) {
+    return { status: 301, location: EXPLICIT_LEGACY_REDIRECTS[lowerClean] };
+  }
+
   const match = cleanPath.match(LEGACY_ARCHIVE_PATH_REGEX);
   if (!match) return null;
 
@@ -1116,9 +1141,11 @@ export async function resolveLegacyHtmlRedirect(
     }
   }
 
-  // Pass 4: High-confidence meaningful token overlap (handles reordered/trimmed legacy slugs)
+  // Pass 4: High-confidence meaningful token overlap OR leading 3+ meaningful token prefix match
+  // (e.g. "manchester-united-crisis-old-trafford-chaos" -> "manchester-united-crisis-fans-protest-2026")
   if (!matched) {
     const legacyTokens = tokenizeLegacySlug(rawLegacySlug);
+    const legacyArr = Array.from(legacyTokens);
     if (legacyTokens.size >= 2) {
       let bestItem: LegacyArticleIndexItem | null = null;
       let bestScore = 0;
@@ -1132,14 +1159,23 @@ export async function resolveLegacyHtmlRedirect(
         }
         if (overlap < 2) continue;
 
+        const slugArr = Array.from(item.tokens);
+        let leadingPrefixMatches = 0;
+        const maxLead = Math.min(legacyArr.length, slugArr.length);
+        while (leadingPrefixMatches < maxLead && legacyArr[leadingPrefixMatches] === slugArr[leadingPrefixMatches]) {
+          leadingPrefixMatches++;
+        }
+
         const slugCoverage = overlap / item.tokens.size;
         const legacyCoverage = overlap / legacyTokens.size;
         const allSlugTokensMatch = overlap === item.tokens.size && item.tokens.size >= 2;
-        const strongOverlap = overlap >= 3 && Math.max(slugCoverage, legacyCoverage) >= 0.75 && Math.min(slugCoverage, legacyCoverage) >= 0.4;
+        const strongOverlap =
+          overlap >= 3 && Math.max(slugCoverage, legacyCoverage) >= 0.75 && Math.min(slugCoverage, legacyCoverage) >= 0.4;
+        const strongLeadingPrefix = leadingPrefixMatches >= 3 && overlap >= 3;
 
-        if (!allSlugTokensMatch && !strongOverlap) continue;
+        if (!allSlugTokensMatch && !strongOverlap && !strongLeadingPrefix) continue;
 
-        const score = overlap * 10 + slugCoverage * 5 + legacyCoverage * 3;
+        const score = overlap * 10 + leadingPrefixMatches * 8 + slugCoverage * 5 + legacyCoverage * 3;
         if (score > bestScore) {
           secondScore = bestScore;
           bestScore = score;

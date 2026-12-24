@@ -8,6 +8,7 @@ import {
   getCanonicalArticlePathIfMismatched,
   isLegacyArchivePath,
   isRemovedArchivePath,
+  doesPublicEntityExist,
   resolveLegacyHtmlRedirect,
   buildNotFoundHtml,
 } from '../src/services/ssrSeoRenderer.js';
@@ -138,6 +139,19 @@ export default async function handler(req: any, res: any) {
     const slug = String(req.query?.slug || '').trim();
     const country = String(req.query?.country || '').trim().toLowerCase();
 
+    // Return real 404 for unknown author pages
+    if (type === 'author') {
+      const normalizedAuthorSlug = slug.toLowerCase().replace(/[^a-z0-9-]/g, '');
+      if (normalizedAuthorSlug && normalizedAuthorSlug !== 'alif-sheen' && normalizedAuthorSlug !== 'alif') {
+        res.statusCode = 404;
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('X-Robots-Tag', 'noindex, follow');
+        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300');
+        res.end(buildNotFoundHtml(requestPath, baseUrl));
+        return;
+      }
+    }
+
     // Check per-article redirect if configured in editor
     if ((type === 'article' || type === 'page') && slug) {
       const entityRedirect = await getEntityRedirectIfAny(type, slug);
@@ -146,6 +160,17 @@ export default async function handler(req: any, res: any) {
         res.setHeader('Location', entityRedirect.location);
         res.setHeader('Cache-Control', 'public, s-maxage=300');
         res.end();
+        return;
+      }
+
+      // If the article/page is confirmed missing in Supabase/Firebase (not a 429 outage), return real HTTP 404
+      const existence = await doesPublicEntityExist(type, slug);
+      if (existence === 'missing') {
+        res.statusCode = 404;
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('X-Robots-Tag', 'noindex, follow');
+        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300');
+        res.end(buildNotFoundHtml(requestPath, baseUrl));
         return;
       }
     }

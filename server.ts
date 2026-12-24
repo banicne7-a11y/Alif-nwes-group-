@@ -16,6 +16,7 @@ import {
   resolveSsrRedirect,
   getEntityRedirectIfAny,
   getCanonicalArticlePathIfMismatched,
+  doesPublicEntityExist,
   isRemovedArchivePath,
   resolveLegacyHtmlRedirect,
   buildNotFoundHtml,
@@ -722,6 +723,20 @@ async function startServer() {
               res.redirect(entityRedir.status, entityRedir.location);
               return;
             }
+            const existence = await doesPublicEntityExist(type, slug);
+            if (existence === 'missing') {
+              const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+              const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+              res
+                .status(404)
+                .set({
+                  'Content-Type': 'text/html; charset=utf-8',
+                  'X-Robots-Tag': 'noindex, follow',
+                  'Cache-Control': 'public, max-age=0, s-maxage=300',
+                })
+                .send(buildNotFoundHtml(req.path, `${protocol}://${host}`));
+              return;
+            }
           }
           if (type === 'article' && slug) {
             const canonicalArticlePath = await getCanonicalArticlePathIfMismatched(req.path, slug);
@@ -799,6 +814,44 @@ async function startServer() {
           'Cache-Control': 'public, max-age=0, s-maxage=300',
         })
         .send(buildNotFoundHtml(req.path, baseUrl));
+    });
+
+    // Return real 404 for unknown non-Vite routes in dev mode
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      const p = req.path || '/';
+      if (
+        p === '/' ||
+        p === '/global' ||
+        p === '/admin' ||
+        p.startsWith('/admin/') ||
+        p.startsWith('/api/') ||
+        p.startsWith('/media/') ||
+        p.startsWith('/assets/') ||
+        p.startsWith('/src/') ||
+        p.startsWith('/node_modules/') ||
+        p.startsWith('/@') ||
+        p.startsWith('/__') ||
+        p === '/index.html' ||
+        p === '/app-shell.html' ||
+        /\.[a-z0-9]{1,10}$/i.test(p)
+      ) {
+        return next();
+      }
+      if (isRemovedArchivePath(p) || !/^\/(usa|uk|canada|australia|news|page|author|affiliated-produts|p)(\/|$)/i.test(p)) {
+        const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+        const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+        res
+          .status(404)
+          .set({
+            'Content-Type': 'text/html; charset=utf-8',
+            'X-Robots-Tag': 'noindex, follow',
+            'Cache-Control': 'public, max-age=0, s-maxage=300',
+          })
+          .send(buildNotFoundHtml(p, `${protocol}://${host}`));
+        return;
+      }
+      return next();
     });
 
     app.use(vite.middlewares);
@@ -883,6 +936,20 @@ async function startServer() {
             res.redirect(entityRedir.status, entityRedir.location);
             return;
           }
+          const existence = await doesPublicEntityExist(type, slug);
+          if (existence === 'missing') {
+            const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+            const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+            res
+              .status(404)
+              .set({
+                'Content-Type': 'text/html; charset=utf-8',
+                'X-Robots-Tag': 'noindex, follow',
+                'Cache-Control': 'public, max-age=0, s-maxage=300',
+              })
+              .send(buildNotFoundHtml(req.path, `${protocol}://${host}`));
+            return;
+          }
         }
         if (type === 'article' && slug) {
           const canonicalArticlePath = await getCanonicalArticlePathIfMismatched(req.path, slug);
@@ -936,22 +1003,21 @@ async function startServer() {
         })
         .send(buildNotFoundHtml(req.path, baseUrl));
     });
+    app.get(['/admin', '/admin/*'], (_req, res) => {
+      res.sendFile(resolveProdShellPath());
+    });
     app.get('*', async (req, res) => {
       if (await handleGlobalRedirect(req, res)) return;
-      if (isRemovedArchivePath(req.path)) {
-        const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
-        const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
-        res
-          .status(404)
-          .set({
-            'Content-Type': 'text/html; charset=utf-8',
-            'X-Robots-Tag': 'noindex, follow',
-            'Cache-Control': 'public, max-age=0, s-maxage=300',
-          })
-          .send(buildNotFoundHtml(req.path, `${protocol}://${host}`));
-        return;
-      }
-      res.sendFile(resolveProdShellPath());
+      const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+      const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+      res
+        .status(404)
+        .set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'X-Robots-Tag': 'noindex, follow',
+          'Cache-Control': 'public, max-age=0, s-maxage=300',
+        })
+        .send(buildNotFoundHtml(req.path, `${protocol}://${host}`));
     });
   }
 
