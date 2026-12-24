@@ -928,6 +928,14 @@ export function isLegacyArchivePath(requestPath: string): boolean {
   return LEGACY_ARCHIVE_PATH_REGEX.test(clean);
 }
 
+const REMOVED_ARCHIVE_PATH_REGEX =
+  /^\/(?:shop|product|product-category|product-tag|tag|category|size|sizes|pa_size|cart|checkout|my-account|account|wishlist|store)(?:\/.*)?$/i;
+
+export function isRemovedArchivePath(requestPath: string): boolean {
+  const clean = (requestPath || '/').split('?')[0];
+  return REMOVED_ARCHIVE_PATH_REGEX.test(clean);
+}
+
 function toLegacyCanonicalPath(slug: string, targetCountry: string): string {
   const c = String(targetCountry || '').toLowerCase().trim();
   const safeSlug = encodeURIComponent(slug);

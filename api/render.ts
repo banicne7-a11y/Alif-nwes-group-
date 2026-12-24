@@ -7,6 +7,7 @@ import {
   getEntityRedirectIfAny,
   getCanonicalArticlePathIfMismatched,
   isLegacyArchivePath,
+  isRemovedArchivePath,
   resolveLegacyHtmlRedirect,
   buildNotFoundHtml,
 } from '../src/services/ssrSeoRenderer.js';
@@ -86,6 +87,31 @@ export default async function handler(req: any, res: any) {
         return;
       }
 
+      res.statusCode = 404;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('X-Robots-Tag', 'noindex, follow');
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300');
+      res.end(buildNotFoundHtml(effectiveLegacyPath, baseUrl));
+      return;
+    }
+
+    // Old/removed shop, product, tag, category, size, cart, my-account URLs must return a real 404
+    if (rawType === 'gone404' || rawType === 'redirect' || isRemovedArchivePath(effectiveLegacyPath)) {
+      const removedGlobalRedir = await resolveSsrRedirect(effectiveLegacyPath);
+      if (removedGlobalRedir) {
+        if (removedGlobalRedir.status === 410) {
+          res.statusCode = 410;
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('X-Robots-Tag', 'noindex');
+          res.end(buildNotFoundHtml(effectiveLegacyPath, baseUrl));
+          return;
+        }
+        res.statusCode = removedGlobalRedir.status;
+        res.setHeader('Location', removedGlobalRedir.location || '/');
+        res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+        res.end();
+        return;
+      }
       res.statusCode = 404;
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('X-Robots-Tag', 'noindex, follow');

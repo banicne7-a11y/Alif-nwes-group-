@@ -409,12 +409,27 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
     priority: '0.7',
   }));
 
+  const SITEMAP_ALLOWED_PAGE_SLUGS = new Set([
+    'about',
+    'about-us',
+    'contact',
+    'contact-us',
+    'privacy',
+    'privacy-policy',
+    'editorial-policy',
+    'corrections-policy',
+    'terms',
+    'terms-of-service',
+    'disclaimer',
+  ]);
+
   const seenPageSlugs = new Set<string>();
   const pages: SitemapUrlItem[] = [];
   for (const f of pageFields) {
     const slug = readStringField(f, 'slug').trim();
     const normSlug = slug.toLowerCase();
     if (!slug || seenPageSlugs.has(normSlug)) continue;
+    if (!SITEMAP_ALLOWED_PAGE_SLUGS.has(normSlug)) continue;
     seenPageSlugs.add(normSlug);
     const pageSeoFields = f?.seo?.mapValue?.fields;
     const pageRobots = readStringField(pageSeoFields, 'metaRobots').toLowerCase();
@@ -467,8 +482,7 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
 export async function generateStandardSitemapXml(baseUrl: string): Promise<string> {
   const cleanBase = normalizeCanonicalBaseUrl(baseUrl);
   const today = new Date().toISOString().slice(0, 10);
-  const { posts, countryEditions, categories, pages, affiliateProducts, enableImageSitemap } =
-    await fetchLiveSitemapData(cleanBase);
+  const { posts, pages, enableImageSitemap } = await fetchLiveSitemapData(cleanBase);
 
   const rawUrls: SitemapUrlItem[] = [
     {
@@ -476,12 +490,6 @@ export async function generateStandardSitemapXml(baseUrl: string): Promise<strin
       lastmod: posts[0]?.lastmod || today,
       changefreq: 'always',
       priority: '1.0',
-    },
-    {
-      loc: `${cleanBase}/affiliated-produts`,
-      lastmod: affiliateProducts[0]?.lastmod || today,
-      changefreq: 'daily',
-      priority: '0.8',
     },
     {
       loc: `${cleanBase}/author/alif-sheen`,
@@ -501,11 +509,8 @@ export async function generateStandardSitemapXml(baseUrl: string): Promise<strin
       changefreq: 'monthly',
       priority: '0.6',
     },
-    ...countryEditions,
-    ...posts,
-    ...affiliateProducts,
-    ...categories,
     ...pages,
+    ...posts,
   ];
 
   const seenLocs = new Set<string>();

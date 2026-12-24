@@ -16,6 +16,7 @@ import {
   resolveSsrRedirect,
   getEntityRedirectIfAny,
   getCanonicalArticlePathIfMismatched,
+  isRemovedArchivePath,
   resolveLegacyHtmlRedirect,
   buildNotFoundHtml,
   invalidateSsrCache,
@@ -675,23 +676,32 @@ async function startServer() {
       }
     });
 
-    app.get('/category/:slug', async (req, res, next) => {
-      try {
-        if (await handleGlobalRedirect(req, res)) return;
-        const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
-        const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
-        const baseUrl = `${protocol}://${host}`;
-        const rawHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
-        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
-        const finalHtml = await injectSeoIntoHtml(transformed, {
-          type: 'category',
-          slug: req.params.slug,
-          baseUrl,
-        });
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
-      } catch (e) {
-        next(e);
-      }
+    app.get('/category', async (req, res) => {
+      if (await handleGlobalRedirect(req, res)) return;
+      const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+      const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+      res
+        .status(404)
+        .set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'X-Robots-Tag': 'noindex, follow',
+          'Cache-Control': 'public, max-age=0, s-maxage=300',
+        })
+        .send(buildNotFoundHtml(req.path, `${protocol}://${host}`));
+    });
+
+    app.get('/category/:slug', async (req, res) => {
+      if (await handleGlobalRedirect(req, res)) return;
+      const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+      const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+      res
+        .status(404)
+        .set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'X-Robots-Tag': 'noindex, follow',
+          'Cache-Control': 'public, max-age=0, s-maxage=300',
+        })
+        .send(buildNotFoundHtml(req.path, `${protocol}://${host}`));
     });
 
     app.get(
@@ -756,9 +766,18 @@ async function startServer() {
       }
     });
 
-    app.get(['/tag/*', '/product/*'], async (req, res, next) => {
+    app.get(/^\/(?:shop|product|product-category|product-tag|tag|category|size|sizes|pa_size|cart|checkout|my-account|account|wishlist|store)(?:\/.*)?$/i, async (req, res) => {
       if (await handleGlobalRedirect(req, res)) return;
-      next();
+      const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+      const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+      res
+        .status(404)
+        .set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'X-Robots-Tag': 'noindex, follow',
+          'Cache-Control': 'public, max-age=0, s-maxage=300',
+        })
+        .send(buildNotFoundHtml(req.path, `${protocol}://${host}`));
     });
 
     app.get(/^\/(\d{4})\/(\d{2})\/([^/]+)\/?$/, async (req, res) => {
@@ -834,18 +853,18 @@ async function startServer() {
       });
       res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
     });
-    app.get('/category/:slug', async (req, res) => {
+    app.get(/^\/(?:shop|product|product-category|product-tag|tag|category|size|sizes|pa_size|cart|checkout|my-account|account|wishlist|store)(?:\/.*)?$/i, async (req, res) => {
       if (await handleGlobalRedirect(req, res)) return;
       const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
       const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
-      const baseUrl = `${protocol}://${host}`;
-      const distHtml = fs.readFileSync(resolveProdShellPath(), 'utf8');
-      const finalHtml = await injectSeoIntoHtml(distHtml, {
-        type: 'category',
-        slug: req.params.slug,
-        baseUrl,
-      });
-      res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+      res
+        .status(404)
+        .set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'X-Robots-Tag': 'noindex, follow',
+          'Cache-Control': 'public, max-age=0, s-maxage=300',
+        })
+        .send(buildNotFoundHtml(req.path, `${protocol}://${host}`));
     });
     app.get(
       ['/:country(usa|uk|canada|australia)', '/:country(usa|uk|canada|australia)/:slug', '/news/:slug', '/page/:slug'],
@@ -919,6 +938,19 @@ async function startServer() {
     });
     app.get('*', async (req, res) => {
       if (await handleGlobalRedirect(req, res)) return;
+      if (isRemovedArchivePath(req.path)) {
+        const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+        const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+        res
+          .status(404)
+          .set({
+            'Content-Type': 'text/html; charset=utf-8',
+            'X-Robots-Tag': 'noindex, follow',
+            'Cache-Control': 'public, max-age=0, s-maxage=300',
+          })
+          .send(buildNotFoundHtml(req.path, `${protocol}://${host}`));
+        return;
+      }
       res.sendFile(resolveProdShellPath());
     });
   }

@@ -91,8 +91,12 @@
       "destination": "/api/render?type=author&slug=:slug"
     },
     {
-      "source": "/category/:slug",
-      "destination": "/api/render?type=category&slug=:slug"
+      "source": "/category",
+      "destination": "/api/render?type=gone404&legacyPath=/category"
+    },
+    {
+      "source": "/category/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/category/:path*"
     },
     {
       "source": "/affiliated-produts",
@@ -103,16 +107,120 @@
       "destination": "/api/render?type=affiliate&slug=:slug"
     },
     {
+      "source": "/tag",
+      "destination": "/api/render?type=gone404&legacyPath=/tag"
+    },
+    {
       "source": "/tag/:path*",
-      "destination": "/api/render?type=redirect"
+      "destination": "/api/render?type=gone404&legacyPath=/tag/:path*"
     },
     {
       "source": "/media/:id",
       "destination": "/api/media?id=:id"
     },
     {
+      "source": "/product",
+      "destination": "/api/render?type=gone404&legacyPath=/product"
+    },
+    {
       "source": "/product/:path*",
-      "destination": "/api/render?type=redirect"
+      "destination": "/api/render?type=gone404&legacyPath=/product/:path*"
+    },
+    {
+      "source": "/product-category",
+      "destination": "/api/render?type=gone404&legacyPath=/product-category"
+    },
+    {
+      "source": "/product-category/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/product-category/:path*"
+    },
+    {
+      "source": "/product-tag",
+      "destination": "/api/render?type=gone404&legacyPath=/product-tag"
+    },
+    {
+      "source": "/product-tag/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/product-tag/:path*"
+    },
+    {
+      "source": "/shop",
+      "destination": "/api/render?type=gone404&legacyPath=/shop"
+    },
+    {
+      "source": "/shop/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/shop/:path*"
+    },
+    {
+      "source": "/size",
+      "destination": "/api/render?type=gone404&legacyPath=/size"
+    },
+    {
+      "source": "/size/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/size/:path*"
+    },
+    {
+      "source": "/sizes",
+      "destination": "/api/render?type=gone404&legacyPath=/sizes"
+    },
+    {
+      "source": "/sizes/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/sizes/:path*"
+    },
+    {
+      "source": "/pa_size",
+      "destination": "/api/render?type=gone404&legacyPath=/pa_size"
+    },
+    {
+      "source": "/pa_size/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/pa_size/:path*"
+    },
+    {
+      "source": "/cart",
+      "destination": "/api/render?type=gone404&legacyPath=/cart"
+    },
+    {
+      "source": "/cart/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/cart/:path*"
+    },
+    {
+      "source": "/checkout",
+      "destination": "/api/render?type=gone404&legacyPath=/checkout"
+    },
+    {
+      "source": "/checkout/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/checkout/:path*"
+    },
+    {
+      "source": "/my-account",
+      "destination": "/api/render?type=gone404&legacyPath=/my-account"
+    },
+    {
+      "source": "/my-account/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/my-account/:path*"
+    },
+    {
+      "source": "/account",
+      "destination": "/api/render?type=gone404&legacyPath=/account"
+    },
+    {
+      "source": "/account/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/account/:path*"
+    },
+    {
+      "source": "/wishlist",
+      "destination": "/api/render?type=gone404&legacyPath=/wishlist"
+    },
+    {
+      "source": "/wishlist/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/wishlist/:path*"
+    },
+    {
+      "source": "/store",
+      "destination": "/api/render?type=gone404&legacyPath=/store"
+    },
+    {
+      "source": "/store/:path*",
+      "destination": "/api/render?type=gone404&legacyPath=/store/:path*"
     },
     {
       "source": "/p/:slug",
