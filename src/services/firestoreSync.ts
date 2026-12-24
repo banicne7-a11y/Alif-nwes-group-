@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getCountFromServer,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -858,6 +859,17 @@ class FirestoreSyncService {
       this.recordQuotaBackoffIfNeeded(error);
       handleFirestoreError(error, OperationType.LIST, 'posts_paginated');
       return { posts: [], hasMore: false, lastCursor: null };
+    }
+  }
+
+  public async getAdminPostsCount(): Promise<number | null> {
+    if (this.isQuotaBackoffActive()) return null;
+    try {
+      const snap = await getCountFromServer(collection(firestoreDb, 'posts'));
+      return snap.data().count;
+    } catch (error) {
+      this.recordQuotaBackoffIfNeeded(error);
+      return null;
     }
   }
 

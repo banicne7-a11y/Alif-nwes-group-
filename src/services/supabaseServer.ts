@@ -546,3 +546,56 @@ export async function fetchSupabaseAllPostsRaw(
 
   return { ok: true, rows: collected.slice(0, maxTotal) };
 }
+
+export async function fetchSupabasePublishedPostCount(): Promise<number | null> {
+  if (!isSupabaseConfigured()) return null;
+  return fetchExactCount('collection=eq.posts&is_deleted=eq.false&status=eq.published');
+}
+
+export interface SupabaseBackfillMeta {
+  lastDocName: string;
+  lastCheckAt: string;
+  lastErrorAt: string;
+  lastError: string;
+  completedAt: string;
+  lastFirebaseCount: number;
+  lastSupabaseCount: number;
+  totalSynced: number;
+}
+
+const BACKFILL_META_DOC_ID = 'sb_published_backfill_meta';
+
+export async function fetchSupabaseBackfillMeta(): Promise<SupabaseBackfillMeta | null> {
+  if (!isSupabaseConfigured()) return null;
+  const res = await fetchSupabaseDocById('logs', BACKFILL_META_DOC_ID);
+  if (!res.ok || !res.row?.data) return null;
+  const d = res.row.data;
+  return {
+    lastDocName: typeof d.lastDocName === 'string' ? d.lastDocName : '',
+    lastCheckAt: typeof d.lastCheckAt === 'string' ? d.lastCheckAt : '',
+    lastErrorAt: typeof d.lastErrorAt === 'string' ? d.lastErrorAt : '',
+    lastError: typeof d.lastError === 'string' ? d.lastError : '',
+    completedAt: typeof d.completedAt === 'string' ? d.completedAt : '',
+    lastFirebaseCount: Number.isFinite(Number(d.lastFirebaseCount)) ? Number(d.lastFirebaseCount) : 0,
+    lastSupabaseCount: Number.isFinite(Number(d.lastSupabaseCount)) ? Number(d.lastSupabaseCount) : 0,
+    totalSynced: Number.isFinite(Number(d.totalSynced)) ? Number(d.totalSynced) : 0,
+  };
+}
+
+export async function saveSupabaseBackfillMeta(meta: SupabaseBackfillMeta): Promise<void> {
+  if (!isSupabaseConfigured()) return;
+  await upsertSupabaseDocs([
+    {
+      collection: 'logs',
+      docId: BACKFILL_META_DOC_ID,
+      data: {
+        ...meta,
+        id: BACKFILL_META_DOC_ID,
+        updatedAt: new Date().toISOString(),
+      },
+      isDeleted: false,
+      pendingFirebaseSync: false,
+    },
+  ]);
+}
+

@@ -22,6 +22,7 @@ import { toast } from '../../services/toast';
 import { Post, PostStatus } from '../../types';
 import { COUNTRY_EDITIONS, TARGET_COUNTRY_LIST, getPostPublicPath } from '../../utils/countryEditions';
 import { auditPostObject } from '../../utils/rankSeo';
+import { firestoreSync } from '../../services/firestoreSync';
 
 interface PostsViewProps {
   onNavigate: (view: string, subParam?: any) => void;
@@ -49,6 +50,7 @@ export const PostsView: React.FC<PostsViewProps> = ({
   const [loadingPage, setLoadingPage] = useState(false);
   const [remoteHasMore, setRemoteHasMore] = useState<boolean>(() => db.getPostsPaginationState().hasMore);
   const [nextCursor, setNextCursor] = useState<{ updatedAt: string; id: string } | null>(null);
+  const [totalFirebasePosts, setTotalFirebasePosts] = useState<number | null>(null);
 
   const categories = db.getCategories();
 
@@ -74,6 +76,22 @@ export const PostsView: React.FC<PostsViewProps> = ({
       })
       .finally(() => {
         if (!cancelled) setLoadingPage(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Fetch exact total article count once (costs only 1 aggregation read unit)
+  React.useEffect(() => {
+    let cancelled = false;
+    firestoreSync
+      .getAdminPostsCount()
+      .then((count) => {
+        if (!cancelled && count !== null) setTotalFirebasePosts(count);
+      })
+      .catch(() => {
+        // Non-fatal
       });
     return () => {
       cancelled = true;
@@ -619,8 +637,12 @@ export const PostsView: React.FC<PostsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-100 bg-slate-50/50 text-xs text-slate-600">
           <span>
             {filteredPosts.length === 0
-              ? 'No articles loaded'
-              : `Showing ${pageStartIdx + 1}–${pageStartIdx + paginatedPosts.length} (Page ${currentPage} · 10 per page)`}
+              ? totalFirebasePosts !== null
+                ? `No matching articles on loaded pages (${totalFirebasePosts} total in database)`
+                : 'No articles loaded'
+              : `Showing ${pageStartIdx + 1}–${pageStartIdx + paginatedPosts.length}${
+                  totalFirebasePosts !== null ? ` of ${totalFirebasePosts} total` : ''
+                } (Page ${currentPage} · 10 per page)`}
           </span>
           <div className="flex items-center gap-2">
             <button

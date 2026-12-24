@@ -50,6 +50,10 @@ import { AdminLoginModal } from './components/auth/AdminLoginModal';
 import { toast } from './services/toast';
 import { ALIF_SHEEN_AUTHOR } from './data/editorialContent';
 import { maybeRunAutoDailyBackup } from './services/dailyBackup';
+import {
+  copyAllFirebaseToSupabase,
+  verifyFirebaseAndSupabaseCounts,
+} from './services/supabaseMigration';
 
 export default function App() {
   const initialRoute = parseCurrentRoute();
@@ -433,6 +437,65 @@ export default function App() {
       cancelled = true;
     };
   }, [isWebsiteMode, isAdminAuthenticated, firebaseAuthChecked]);
+
+  // Automatically sync missing Firebase articles/collections to Supabase when admin opens panel (read-only on Firebase)
+  const autoSyncCheckedRef = React.useRef(false);
+  React.useEffect(() => {
+    if (
+      autoSyncCheckedRef.current ||
+      isWebsiteMode ||
+      !isAdminAuthenticated ||
+      !firebaseAuthChecked ||
+      !isFirebaseConnected
+    ) {
+      return;
+    }
+    autoSyncCheckedRef.current = true;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const countRes = await verifyFirebaseAndSupabaseCounts();
+        if (cancelled || !countRes.ok || countRes.quotaHit) return;
+        const postsRow = countRes.rows.find((r) => r.collection === 'posts');
+        const needsPostsSync =
+          postsRow &&
+          postsRow.firebaseCount !== null &&
+          postsRow.supabaseCount !== null &&
+          postsRow.supabaseCount < postsRow.firebaseCount;
+        const needsOtherCoreSync = countRes.rows.some(
+          (r) =>
+            (r.collection === 'categories' ||
+              r.collection === 'pages' ||
+              r.collection === 'config') &&
+            r.firebaseCount !== null &&
+            r.supabaseCount !== null &&
+            r.supabaseCount < r.firebaseCount
+        );
+        if (!needsPostsSync && !needsOtherCoreSync) return;
+
+        toast.info('Firebase থেকে বাকি আর্টিকেলগুলো অটোমেটিক Supabase-এ আনা হচ্ছে...');
+        const copyRes = await copyAllFirebaseToSupabase(() => {}, {
+          includeMedia: false,
+          startFresh: true,
+        });
+        if (cancelled) return;
+        if (copyRes.ok && copyRes.copiedTotal > 0) {
+          toast.success(
+            `✅ সফল! ${copyRes.copiedTotal}টি ডকুমেন্ট অটোমেটিক Supabase-এ কপি হয়েছে (Firebase ডেটা অক্ষত আছে)।`
+          );
+        } else if (copyRes.quotaHit) {
+          toast.error('Firebase দৈনিক রিড লিমিট শেষ হয়েছে। রিসেটের পর আবার চেষ্টা হবে।');
+        }
+      } catch {
+        // Non-fatal: manual tool remains available under Security & Backup
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isWebsiteMode, isAdminAuthenticated, firebaseAuthChecked, isFirebaseConnected]);
 
   const handleNavigate = (view: string, subParam?: any) => {
     if (view === 'editor') {

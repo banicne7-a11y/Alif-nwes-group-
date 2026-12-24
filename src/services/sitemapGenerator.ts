@@ -5,6 +5,7 @@ import {
   fetchSupabaseSitemapRaw,
   isSupabaseConfigured,
 } from './supabaseServer.js';
+import { ensureSupabasePublishedPostsSynced } from './publicFeedServer.js';
 
 function jsValToFs(val: any): Record<string, any> {
   if (val === null || val === undefined) return { nullValue: null };
@@ -176,8 +177,12 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
   let affiliateFields: Array<Record<string, any>> = [];
   let settingsFields: Record<string, any> | undefined;
   let loadedFromSupabase = false;
+  let supabaseStillIncomplete = false;
 
   if (isSupabaseConfigured()) {
+    const syncRes = await ensureSupabasePublishedPostsSynced({ maxBatches: 3, batchSize: 20 }).catch(
+      () => null
+    );
     const sb = await fetchSupabaseSitemapRaw();
     if (sb.ok && (sb.postRows.length > 0 || sb.pageRows.length > 0 || sb.affRows.length > 0)) {
       postFields = sb.postRows.map((r) => objToFsFields(r.data || {}));
@@ -186,6 +191,53 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
       affiliateFields = sb.affRows.map((r) => objToFsFields(r.data || {}));
       settingsFields = sb.settingsRow?.data ? objToFsFields(sb.settingsRow.data) : undefined;
       loadedFromSupabase = true;
+
+      if (syncRes && syncRes.firebaseCount && sb.postRows.length < syncRes.firebaseCount) {
+        supabaseStillIncomplete = true;
+        // Merge lightweight projected post summaries from Firestore so sitemap lists all 116+ immediately
+        try {
+          const fbPosts = await runFirestoreQuery({
+            from: [{ collectionId: 'posts' }],
+            select: {
+              fields: [
+                { fieldPath: 'id' },
+                { fieldPath: 'slug' },
+                { fieldPath: 'title' },
+                { fieldPath: 'category' },
+                { fieldPath: 'categories' },
+                { fieldPath: 'targetCountry' },
+                { fieldPath: 'featuredImage' },
+                { fieldPath: 'publishedAt' },
+                { fieldPath: 'createdAt' },
+                { fieldPath: 'updatedAt' },
+                { fieldPath: 'seo' },
+              ],
+            },
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'status' },
+                op: 'EQUAL',
+                value: { stringValue: 'published' },
+              },
+            },
+            limit: 250,
+          });
+          const seenKeys = new Set<string>();
+          for (const pf of postFields) {
+            const k = (readStringField(pf, 'slug') || readStringField(pf, 'id')).toLowerCase().trim();
+            if (k) seenKeys.add(k);
+          }
+          for (const fbPf of fbPosts) {
+            const k = (readStringField(fbPf, 'slug') || readStringField(fbPf, 'id')).toLowerCase().trim();
+            if (k && !seenKeys.has(k)) {
+              seenKeys.add(k);
+              postFields.push(fbPf);
+            }
+          }
+        } catch {
+          // Non-fatal: keep Supabase rows already loaded
+        }
+      }
     }
   }
 
@@ -216,7 +268,7 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
             value: { stringValue: 'published' },
           },
         },
-        limit: 100,
+        limit: 250,
       }),
       runFirestoreQuery({
         from: [{ collectionId: 'categories' }],
@@ -406,7 +458,7 @@ async function fetchLiveSitemapData(baseUrl: string): Promise<SitemapDataPayload
     siteName,
   };
   cachedSitemapByBase.set(cleanBase, {
-    expiresAt: now + SITEMAP_CACHE_TTL_MS,
+    expiresAt: now + (supabaseStillIncomplete ? 60 * 1000 : SITEMAP_CACHE_TTL_MS),
     data: payload,
   });
   return payload;

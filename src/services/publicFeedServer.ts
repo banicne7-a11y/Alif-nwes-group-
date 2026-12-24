@@ -1,10 +1,15 @@
 import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 import {
   fetchSupabaseArticleRaw,
+  fetchSupabaseBackfillMeta,
   fetchSupabasePostsRaw,
   fetchSupabasePublicFeedRaw,
+  fetchSupabasePublishedPostCount,
   isSupabaseConfigured,
   mirrorDocsToSupabaseInBackground,
+  saveSupabaseBackfillMeta,
+  upsertSupabaseDocs,
+  type SupabaseBackfillMeta,
   type SupabaseDocWriteItem,
 } from './supabaseServer.js';
 
@@ -143,6 +148,324 @@ export function invalidatePublicFeedCache(): void {
   feedCache = null;
   articleCache.clear();
   postsPageCache.clear();
+}
+
+export interface BackfillResult {
+  ran: boolean;
+  done: boolean;
+  synced: number;
+  firebaseCount: number | null;
+  supabaseCount: number | null;
+  error?: string;
+}
+
+const BACKFILL_COMPLETE_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours once Supabase matches Firebase
+const BACKFILL_ERROR_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes on non-quota error
+const BACKFILL_STEP_COOLDOWN_MS = 2500; // brief pause between multi-call sweeps
+
+let inFlightBackfillPromise: Promise<BackfillResult> | null = null;
+let lastMemoryBackfillCheckAt = 0;
+let lastMemoryBackfillDone = false;
+
+export async function countFirestorePublishedPosts(): Promise<
+  { ok: true; count: number } | { ok: false; quotaBlocked: boolean; error: string }
+> {
+  const url = `${getFirestoreBaseUrl()}:runAggregationQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredAggregationQuery: {
+        structuredQuery: {
+          from: [{ collectionId: 'posts' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+        },
+        aggregations: [{ alias: 'total', count: {} }],
+      },
+    }),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const quota = isQuotaError(res.status, errText);
+    if (quota) tripQuotaBackoff();
+    return { ok: false, quotaBlocked: quota, error: `Firestore count HTTP ${res.status}` };
+  }
+  const rows: any[] = await res.json().catch(() => []);
+  const rawTotal = rows?.[0]?.result?.aggregateFields?.total?.integerValue;
+  const count = Number(rawTotal);
+  return { ok: true, count: Number.isFinite(count) ? count : 0 };
+}
+
+/**
+ * Automatically copies missing published articles from Firebase Firestore -> Supabase in small,
+ * resumable read-only batches (strictly NEVER modifies or deletes Firebase data).
+ * Costs only 1 aggregation read unit once caught up.
+ */
+export async function ensureSupabasePublishedPostsSynced(options: {
+  maxBatches?: number;
+  batchSize?: number;
+  forceCheck?: boolean;
+} = {}): Promise<BackfillResult> {
+  if (!isSupabaseConfigured()) {
+    return { ran: false, done: false, synced: 0, firebaseCount: null, supabaseCount: null };
+  }
+  const now = Date.now();
+  if (now < quotaBlockedUntil) {
+    return {
+      ran: false,
+      done: false,
+      synced: 0,
+      firebaseCount: null,
+      supabaseCount: null,
+      error: 'Firestore quota backoff active',
+    };
+  }
+  if (!options.forceCheck && lastMemoryBackfillDone && now - lastMemoryBackfillCheckAt < BACKFILL_COMPLETE_COOLDOWN_MS) {
+    return { ran: false, done: true, synced: 0, firebaseCount: null, supabaseCount: null };
+  }
+  if (!options.forceCheck && !lastMemoryBackfillDone && now - lastMemoryBackfillCheckAt < BACKFILL_STEP_COOLDOWN_MS) {
+    return { ran: false, done: false, synced: 0, firebaseCount: null, supabaseCount: null };
+  }
+  if (inFlightBackfillPromise) {
+    return inFlightBackfillPromise;
+  }
+
+  const maxBatches = Math.min(4, Math.max(1, options.maxBatches || 2));
+  const batchSize = Math.min(25, Math.max(5, options.batchSize || 20));
+
+  inFlightBackfillPromise = (async (): Promise<BackfillResult> => {
+    try {
+      const [supabaseCount, prevMeta] = await Promise.all([
+        fetchSupabasePublishedPostCount(),
+        fetchSupabaseBackfillMeta(),
+      ]);
+
+      const checkNow = Date.now();
+      if (supabaseCount === null) {
+        return {
+          ran: false,
+          done: false,
+          synced: 0,
+          firebaseCount: null,
+          supabaseCount: null,
+          error: 'Supabase count unavailable',
+        };
+      }
+
+      if (!options.forceCheck && prevMeta) {
+        const lastErrMs = prevMeta.lastErrorAt ? Date.parse(prevMeta.lastErrorAt) : 0;
+        if (lastErrMs && checkNow - lastErrMs < BACKFILL_ERROR_COOLDOWN_MS && !prevMeta.lastDocName) {
+          lastMemoryBackfillCheckAt = checkNow;
+          return {
+            ran: false,
+            done: false,
+            synced: 0,
+            firebaseCount: prevMeta.lastFirebaseCount || null,
+            supabaseCount,
+          };
+        }
+        const completedMs = prevMeta.completedAt ? Date.parse(prevMeta.completedAt) : 0;
+        if (
+          completedMs &&
+          checkNow - completedMs < BACKFILL_COMPLETE_COOLDOWN_MS &&
+          prevMeta.lastFirebaseCount > 0 &&
+          supabaseCount >= prevMeta.lastFirebaseCount
+        ) {
+          lastMemoryBackfillCheckAt = checkNow;
+          lastMemoryBackfillDone = true;
+          return {
+            ran: false,
+            done: true,
+            synced: 0,
+            firebaseCount: prevMeta.lastFirebaseCount,
+            supabaseCount,
+          };
+        }
+      }
+
+      const fbCountRes = await countFirestorePublishedPosts();
+      if (!fbCountRes.ok) {
+        lastMemoryBackfillCheckAt = Date.now();
+        await saveSupabaseBackfillMeta({
+          lastDocName: prevMeta?.lastDocName || '',
+          lastCheckAt: new Date().toISOString(),
+          lastErrorAt: new Date().toISOString(),
+          lastError: fbCountRes.error,
+          completedAt: '',
+          lastFirebaseCount: prevMeta?.lastFirebaseCount || 0,
+          lastSupabaseCount: supabaseCount,
+          totalSynced: prevMeta?.totalSynced || 0,
+        }).catch(() => {});
+        return {
+          ran: true,
+          done: false,
+          synced: 0,
+          firebaseCount: null,
+          supabaseCount,
+          error: fbCountRes.error,
+        };
+      }
+
+      const firebaseCount = fbCountRes.count;
+      if (supabaseCount >= firebaseCount) {
+        lastMemoryBackfillCheckAt = Date.now();
+        lastMemoryBackfillDone = true;
+        await saveSupabaseBackfillMeta({
+          lastDocName: '',
+          lastCheckAt: new Date().toISOString(),
+          lastErrorAt: '',
+          lastError: '',
+          completedAt: new Date().toISOString(),
+          lastFirebaseCount: firebaseCount,
+          lastSupabaseCount: supabaseCount,
+          totalSynced: prevMeta?.totalSynced || 0,
+        }).catch(() => {});
+        return { ran: true, done: true, synced: 0, firebaseCount, supabaseCount };
+      }
+
+      // If previous sweep marked done yet Supabase still has fewer rows, restart cleanly from beginning
+      let lastDocName = prevMeta?.completedAt ? '' : prevMeta?.lastDocName || '';
+      let synced = 0;
+      let done = false;
+
+      for (let batchIdx = 0; batchIdx < maxBatches; batchIdx++) {
+        const structuredQuery: Record<string, any> = {
+          from: [{ collectionId: 'posts' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+          orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+          limit: batchSize,
+        };
+        if (lastDocName) {
+          structuredQuery.startAt = {
+            before: false,
+            values: [{ referenceValue: lastDocName }],
+          };
+        }
+
+        const qUrl = `${getFirestoreBaseUrl()}:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+        const qRes = await fetch(qUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ structuredQuery }),
+        });
+        if (!qRes.ok) {
+          const errText = await qRes.text().catch(() => '');
+          if (isQuotaError(qRes.status, errText)) tripQuotaBackoff();
+          const errMsg = `Firestore backfill query HTTP ${qRes.status}`;
+          lastMemoryBackfillCheckAt = Date.now();
+          await saveSupabaseBackfillMeta({
+            lastDocName,
+            lastCheckAt: new Date().toISOString(),
+            lastErrorAt: new Date().toISOString(),
+            lastError: errMsg,
+            completedAt: '',
+            lastFirebaseCount: firebaseCount,
+            lastSupabaseCount: supabaseCount + synced,
+            totalSynced: (prevMeta?.totalSynced || 0) + synced,
+          }).catch(() => {});
+          if (synced > 0) invalidatePublicFeedCache();
+          return { ran: true, done: false, synced, firebaseCount, supabaseCount, error: errMsg };
+        }
+
+        const rows: any[] = await qRes.json().catch(() => []);
+        const validDocs = (Array.isArray(rows) ? rows : []).filter((r) => r?.document?.fields && r?.document?.name);
+
+        if (validDocs.length === 0) {
+          done = true;
+          lastDocName = '';
+          break;
+        }
+
+        const writeItems: SupabaseDocWriteItem[] = validDocs.map((r) => {
+          const docName = String(r.document.name);
+          const docId = getDocIdFromName(docName);
+          const data = firestoreFieldsToObject(r.document.fields);
+          return {
+            collection: 'posts',
+            docId,
+            data: { ...data, id: data.id || docId },
+            isDeleted: false,
+            pendingFirebaseSync: false,
+          };
+        });
+
+        // Upsert in small chunks of 10 to keep HTTP payloads well under limits
+        for (let i = 0; i < writeItems.length; i += 10) {
+          const chunk = writeItems.slice(i, i + 10);
+          const upRes = await upsertSupabaseDocs(chunk);
+          if (!upRes.ok) {
+            lastMemoryBackfillCheckAt = Date.now();
+            await saveSupabaseBackfillMeta({
+              lastDocName,
+              lastCheckAt: new Date().toISOString(),
+              lastErrorAt: new Date().toISOString(),
+              lastError: upRes.error,
+              completedAt: '',
+              lastFirebaseCount: firebaseCount,
+              lastSupabaseCount: supabaseCount + synced,
+              totalSynced: (prevMeta?.totalSynced || 0) + synced,
+            }).catch(() => {});
+            if (synced > 0) invalidatePublicFeedCache();
+            return { ran: true, done: false, synced, firebaseCount, supabaseCount, error: upRes.error };
+          }
+          synced += upRes.count;
+        }
+
+        lastDocName = String(validDocs[validDocs.length - 1].document.name);
+        if (validDocs.length < batchSize) {
+          done = true;
+          lastDocName = '';
+          break;
+        }
+      }
+
+      if (synced > 0) {
+        invalidatePublicFeedCache();
+      }
+
+      const nextMeta: SupabaseBackfillMeta = {
+        lastDocName,
+        lastCheckAt: new Date().toISOString(),
+        lastErrorAt: '',
+        lastError: '',
+        completedAt: done ? new Date().toISOString() : '',
+        lastFirebaseCount: firebaseCount,
+        lastSupabaseCount: Math.max(supabaseCount, supabaseCount + synced),
+        totalSynced: (prevMeta?.totalSynced || 0) + synced,
+      };
+      await saveSupabaseBackfillMeta(nextMeta).catch(() => {});
+
+      lastMemoryBackfillCheckAt = Date.now();
+      lastMemoryBackfillDone = done;
+      return { ran: true, done, synced, firebaseCount, supabaseCount: nextMeta.lastSupabaseCount };
+    } catch (err: any) {
+      lastMemoryBackfillCheckAt = Date.now();
+      return {
+        ran: true,
+        done: false,
+        synced: 0,
+        firebaseCount: null,
+        supabaseCount: null,
+        error: err?.message || 'Backfill failed',
+      };
+    } finally {
+      inFlightBackfillPromise = null;
+    }
+  })();
+
+  return inFlightBackfillPromise;
 }
 
 function encodeCursor(cursor: PostsPageCursor): string {
@@ -416,6 +739,15 @@ export async function getPublicFeedData(): Promise<
   }
 
   if (isSupabaseConfigured()) {
+    // Auto-sync missing published articles from Firebase -> Supabase in safe small batches (read-only on Firebase)
+    try {
+      await Promise.race([
+        ensureSupabasePublishedPostsSynced({ maxBatches: 2, batchSize: 20 }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
+      ]);
+    } catch {
+      // Non-fatal: still serve existing Supabase feed immediately
+    }
     const sbFeed = await tryBuildSupabaseFeed();
     if (sbFeed) {
       feedCache = { data: sbFeed, fetchedAt: Date.now() };
