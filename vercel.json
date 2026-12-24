@@ -123,6 +123,10 @@
       "destination": "/api/render?type=portfolio&slug=:slug"
     },
     {
+      "source": "/:year(\\d{4})/:month(\\d{2})/:legacySlug",
+      "destination": "/api/render?type=legacy&legacyPath=/:year/:month/:legacySlug"
+    },
+    {
       "source": "/((?!api/|media/|app-shell\\.html|index\\.html).*)",
       "destination": "/app-shell.html"
     }

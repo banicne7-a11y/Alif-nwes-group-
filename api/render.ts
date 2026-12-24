@@ -6,6 +6,9 @@ import {
   resolveSsrRedirect,
   getEntityRedirectIfAny,
   getCanonicalArticlePathIfMismatched,
+  isLegacyArchivePath,
+  resolveLegacyHtmlRedirect,
+  buildNotFoundHtml,
 } from '../src/services/ssrSeoRenderer.js';
 import { getEditionFromIsoCountry } from '../src/utils/countryEditions.js';
 
@@ -51,6 +54,46 @@ export default async function handler(req: any, res: any) {
     }
 
     const rawType = String(req.query?.type || 'article').toLowerCase();
+    const legacyQueryPath = String(req.query?.legacyPath || '').trim();
+    const effectiveLegacyPath = (
+      legacyQueryPath && legacyQueryPath.startsWith('/') ? legacyQueryPath : requestPath
+    ).split('?')[0];
+
+    // Handle legacy Blogger/WP archive URLs (/YYYY/MM/*.html): 301 to matched article or real 404 page
+    if (rawType === 'legacy' || isLegacyArchivePath(effectiveLegacyPath)) {
+      const legacyGlobalRedir = await resolveSsrRedirect(effectiveLegacyPath);
+      if (legacyGlobalRedir) {
+        if (legacyGlobalRedir.status === 410) {
+          res.statusCode = 410;
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('X-Robots-Tag', 'noindex');
+          res.end(buildNotFoundHtml(effectiveLegacyPath, baseUrl));
+          return;
+        }
+        res.statusCode = legacyGlobalRedir.status;
+        res.setHeader('Location', legacyGlobalRedir.location || '/');
+        res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+        res.end();
+        return;
+      }
+
+      const legacyMatch = await resolveLegacyHtmlRedirect(effectiveLegacyPath);
+      if (legacyMatch) {
+        res.statusCode = legacyMatch.status;
+        res.setHeader('Location', legacyMatch.location);
+        res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+        res.end();
+        return;
+      }
+
+      res.statusCode = 404;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('X-Robots-Tag', 'noindex, follow');
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300');
+      res.end(buildNotFoundHtml(effectiveLegacyPath, baseUrl));
+      return;
+    }
+
     const isPortfolio = rawType === 'portfolio' || requestPath.startsWith('/p/');
     const type: 'article' | 'page' | 'country' | 'home' | 'affiliate' | 'category' | 'author' =
       rawType === 'affiliate'

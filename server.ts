@@ -16,6 +16,8 @@ import {
   resolveSsrRedirect,
   getEntityRedirectIfAny,
   getCanonicalArticlePathIfMismatched,
+  resolveLegacyHtmlRedirect,
+  buildNotFoundHtml,
   invalidateSsrCache,
 } from './src/services/ssrSeoRenderer';
 import { resolveMediaAsset } from './src/services/mediaServer';
@@ -759,6 +761,27 @@ async function startServer() {
       next();
     });
 
+    app.get(/^\/(\d{4})\/(\d{2})\/([^/]+)\/?$/, async (req, res) => {
+      if (await handleGlobalRedirect(req, res)) return;
+      const legacyMatch = await resolveLegacyHtmlRedirect(req.path);
+      if (legacyMatch) {
+        res.set('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+        res.redirect(legacyMatch.status, legacyMatch.location);
+        return;
+      }
+      const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+      const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+      const baseUrl = `${protocol}://${host}`;
+      res
+        .status(404)
+        .set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'X-Robots-Tag': 'noindex, follow',
+          'Cache-Control': 'public, max-age=0, s-maxage=300',
+        })
+        .send(buildNotFoundHtml(req.path, baseUrl));
+    });
+
     app.use(vite.middlewares);
   } else {
     const resolveProdShellPath = () => {
@@ -873,6 +896,26 @@ async function startServer() {
           'Cache-Control': 'no-store',
         })
         .end(isolated);
+    });
+    app.get(/^\/(\d{4})\/(\d{2})\/([^/]+)\/?$/, async (req, res) => {
+      if (await handleGlobalRedirect(req, res)) return;
+      const legacyMatch = await resolveLegacyHtmlRedirect(req.path);
+      if (legacyMatch) {
+        res.set('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+        res.redirect(legacyMatch.status, legacyMatch.location);
+        return;
+      }
+      const host = req.get('x-forwarded-host') || req.get('host') || 'www.official1.online';
+      const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+      const baseUrl = `${protocol}://${host}`;
+      res
+        .status(404)
+        .set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'X-Robots-Tag': 'noindex, follow',
+          'Cache-Control': 'public, max-age=0, s-maxage=300',
+        })
+        .send(buildNotFoundHtml(req.path, baseUrl));
     });
     app.get('*', async (req, res) => {
       if (await handleGlobalRedirect(req, res)) return;

@@ -8,6 +8,7 @@ import {
   fetchSupabaseCollectionList,
   fetchSupabaseDocById,
   fetchSupabasePageBySlug,
+  fetchSupabaseSitemapRaw,
   isSupabaseConfigured,
 } from './supabaseServer.js';
 import {
@@ -888,6 +889,312 @@ export async function getCanonicalArticlePathIfMismatched(
   return null;
 }
 
+const LEGACY_ARCHIVE_PATH_REGEX = /^\/(\d{4})\/(\d{2})\/([a-zA-Z0-9._-]+?)(?:\.html?)?\/?$/i;
+
+const LEGACY_STOPWORDS = new Set([
+  'the', 'a', 'an', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'is', 'are', 'was', 'were',
+  'by', 'with', 'from', 'as', 'be', 'it', 'its', 'this', 'that', 'about', 'after', 'before',
+  'guide', 'update', 'updates', 'news', 'live', 'today', 'latest', 'report', 'essential',
+  'complete', 'explained', 'new', 'how', 'what', 'why', 'when', 'who', 'where', 'here', 'all',
+  'you', 'your', 'full', 'time', 'now', 'day', 'out', 'over', 'into', 'more', 'vs',
+  '2024', '2025', '2026', '2027',
+  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+  'september', 'october', 'november', 'december',
+  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+]);
+
+interface LegacyArticleIndexItem {
+  id: string;
+  slug: string;
+  title: string;
+  targetCountry: string;
+  canonicalPath: string;
+  redirectUrl: string;
+  tokens: Set<string>;
+}
+
+let legacyArticleIndexCache: { expiresAt: number; items: LegacyArticleIndexItem[] } | null = null;
+const legacyResolutionCache = new Map<
+  string,
+  { expiresAt: number; result: { status: 301 | 302; location: string } | null }
+>();
+
+const LEGACY_INDEX_TTL_MS = 15 * 60 * 1000;
+const LEGACY_FOUND_TTL_MS = 15 * 60 * 1000;
+const LEGACY_MISS_TTL_MS = 10 * 60 * 1000;
+
+export function isLegacyArchivePath(requestPath: string): boolean {
+  const clean = (requestPath || '/').split('?')[0];
+  return LEGACY_ARCHIVE_PATH_REGEX.test(clean);
+}
+
+function toLegacyCanonicalPath(slug: string, targetCountry: string): string {
+  const c = String(targetCountry || '').toLowerCase().trim();
+  const safeSlug = encodeURIComponent(slug);
+  if (c === 'usa' || c === 'uk' || c === 'canada' || c === 'australia') {
+    return `/${c}/${safeSlug}`;
+  }
+  return `/news/${safeSlug}`;
+}
+
+function tokenizeLegacySlug(raw: string): Set<string> {
+  const parts = String(raw || '')
+    .toLowerCase()
+    .replace(/\.html?$/i, '')
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const out = new Set<string>();
+  for (const p of parts) {
+    if (LEGACY_STOPWORDS.has(p)) continue;
+    if (p.length < 3 && p !== 'uk' && p !== 'us' && p !== 'ai' && p !== 'm1' && p !== 'ea') continue;
+    out.add(p);
+  }
+  return out;
+}
+
+function buildLegacyIndexItem(raw: {
+  id?: string;
+  slug?: string;
+  title?: string;
+  targetCountry?: string;
+  redirectUrl?: string;
+}): LegacyArticleIndexItem | null {
+  const slug = String(raw.slug || raw.id || '').toLowerCase().trim();
+  if (!slug) return null;
+  const targetCountry = String(raw.targetCountry || '').toLowerCase().trim();
+  const title = String(raw.title || '').trim();
+  return {
+    id: String(raw.id || slug).toLowerCase().trim(),
+    slug,
+    title,
+    targetCountry,
+    canonicalPath: toLegacyCanonicalPath(slug, targetCountry),
+    redirectUrl: String(raw.redirectUrl || '').trim(),
+    tokens: tokenizeLegacySlug(slug),
+  };
+}
+
+async function loadLegacyArticleIndex(): Promise<LegacyArticleIndexItem[]> {
+  const now = Date.now();
+  if (legacyArticleIndexCache && now < legacyArticleIndexCache.expiresAt) {
+    return legacyArticleIndexCache.items;
+  }
+
+  const bySlug = new Map<string, LegacyArticleIndexItem>();
+
+  if (isSupabaseConfigured()) {
+    try {
+      const sb = await fetchSupabaseSitemapRaw();
+      if (sb.ok) {
+        for (const row of sb.postRows) {
+          const d = row.data || {};
+          const item = buildLegacyIndexItem({
+            id: String(d.id || row.doc_id || ''),
+            slug: String(d.slug || ''),
+            title: String(d.title || ''),
+            targetCountry: String(d.targetCountry || ''),
+            redirectUrl: String(d?.seo?.redirectUrl || ''),
+          });
+          if (item && !bySlug.has(item.slug)) {
+            bySlug.set(item.slug, item);
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: fall through to Firestore merge
+    }
+  }
+
+  // Merge Firestore projected summaries if Supabase is not configured or still behind
+  if (bySlug.size < 50) {
+    try {
+      const docs = await queryFirestore({
+        from: [{ collectionId: 'posts' }],
+        select: {
+          fields: [
+            { fieldPath: 'id' },
+            { fieldPath: 'slug' },
+            { fieldPath: 'title' },
+            { fieldPath: 'targetCountry' },
+            { fieldPath: 'seo' },
+          ],
+        },
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'status' },
+            op: 'EQUAL',
+            value: { stringValue: 'published' },
+          },
+        },
+        limit: 250,
+      });
+      for (const f of docs) {
+        const seoFields = f?.seo?.mapValue?.fields;
+        const item = buildLegacyIndexItem({
+          id: readStr(f, 'id'),
+          slug: readStr(f, 'slug'),
+          title: readStr(f, 'title'),
+          targetCountry: readStr(f, 'targetCountry'),
+          redirectUrl: readStr(seoFields, 'redirectUrl'),
+        });
+        if (item && !bySlug.has(item.slug)) {
+          bySlug.set(item.slug, item);
+        }
+      }
+    } catch {
+      if (legacyArticleIndexCache?.items?.length) {
+        return legacyArticleIndexCache.items;
+      }
+    }
+  }
+
+  const items = Array.from(bySlug.values());
+  if (items.length > 0) {
+    legacyArticleIndexCache = { expiresAt: now + LEGACY_INDEX_TTL_MS, items };
+  }
+  return items;
+}
+
+export async function resolveLegacyHtmlRedirect(
+  requestPath: string
+): Promise<{ status: 301 | 302; location: string } | null> {
+  const cleanPath = (requestPath || '/').split('?')[0];
+  const match = cleanPath.match(LEGACY_ARCHIVE_PATH_REGEX);
+  if (!match) return null;
+
+  const rawLegacySlug = String(match[3] || '').toLowerCase().trim().replace(/\.html?$/i, '');
+  if (!rawLegacySlug) return null;
+
+  const cacheKey = cleanPath.toLowerCase();
+  const now = Date.now();
+  const cached = legacyResolutionCache.get(cacheKey);
+  if (cached && now < cached.expiresAt) {
+    return cached.result;
+  }
+
+  const items = await loadLegacyArticleIndex();
+  const stripDupSuffix = rawLegacySlug.replace(/-\d+$/, '');
+  let matched: LegacyArticleIndexItem | null = null;
+
+  // Pass 1: Exact slug or document ID match
+  for (const item of items) {
+    if (item.slug === rawLegacySlug || item.id === rawLegacySlug || item.slug === stripDupSuffix) {
+      matched = item;
+      break;
+    }
+  }
+
+  // Pass 2: Article slug is a multi-word prefix of legacy Blogger slug
+  // (e.g. "christmas-eve-supermoon" matches "christmas-eve-supermoon-december-24-moon")
+  if (!matched) {
+    const prefixCandidates = items.filter((item) => {
+      const hasMultiWordOrLong = item.slug.length >= 8 && item.slug.includes('-');
+      return hasMultiWordOrLong && rawLegacySlug.startsWith(`${item.slug}-`);
+    });
+    if (prefixCandidates.length > 0) {
+      prefixCandidates.sort((a, b) => b.slug.length - a.slug.length);
+      matched = prefixCandidates[0];
+    }
+  }
+
+  // Pass 3: Legacy slug is a strong prefix of current article slug
+  if (!matched && rawLegacySlug.length >= 10) {
+    const reverseCandidates = items.filter(
+      (item) => item.slug.startsWith(`${rawLegacySlug}-`) || (stripDupSuffix.length >= 10 && item.slug.startsWith(`${stripDupSuffix}-`))
+    );
+    if (reverseCandidates.length > 0) {
+      reverseCandidates.sort((a, b) => a.slug.length - b.slug.length);
+      matched = reverseCandidates[0];
+    }
+  }
+
+  // Pass 4: High-confidence meaningful token overlap (handles reordered/trimmed legacy slugs)
+  if (!matched) {
+    const legacyTokens = tokenizeLegacySlug(rawLegacySlug);
+    if (legacyTokens.size >= 2) {
+      let bestItem: LegacyArticleIndexItem | null = null;
+      let bestScore = 0;
+      let secondScore = 0;
+
+      for (const item of items) {
+        if (item.tokens.size < 2) continue;
+        let overlap = 0;
+        for (const t of item.tokens) {
+          if (legacyTokens.has(t)) overlap++;
+        }
+        if (overlap < 2) continue;
+
+        const slugCoverage = overlap / item.tokens.size;
+        const legacyCoverage = overlap / legacyTokens.size;
+        const allSlugTokensMatch = overlap === item.tokens.size && item.tokens.size >= 2;
+        const strongOverlap = overlap >= 3 && Math.max(slugCoverage, legacyCoverage) >= 0.75 && Math.min(slugCoverage, legacyCoverage) >= 0.4;
+
+        if (!allSlugTokensMatch && !strongOverlap) continue;
+
+        const score = overlap * 10 + slugCoverage * 5 + legacyCoverage * 3;
+        if (score > bestScore) {
+          secondScore = bestScore;
+          bestScore = score;
+          bestItem = item;
+        } else if (score > secondScore) {
+          secondScore = score;
+        }
+      }
+
+      if (bestItem && bestScore > secondScore) {
+        matched = bestItem;
+      }
+    }
+  }
+
+  const result = matched
+    ? {
+        status: 301 as const,
+        location: matched.redirectUrl || matched.canonicalPath,
+      }
+    : null;
+
+  if (legacyResolutionCache.size >= 500) {
+    const oldestKey = legacyResolutionCache.keys().next().value;
+    if (oldestKey) legacyResolutionCache.delete(oldestKey);
+  }
+  legacyResolutionCache.set(cacheKey, {
+    expiresAt: now + (result ? LEGACY_FOUND_TTL_MS : LEGACY_MISS_TTL_MS),
+    result,
+  });
+
+  return result;
+}
+
+export function buildNotFoundHtml(requestPath: string, baseUrl: string): string {
+  const cleanBase = String(baseUrl || 'https://www.official1.online').replace(/\/+$/, '');
+  const safePath = escapeHtml(String(requestPath || '/').split('?')[0]);
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>404 - Page Not Found | Alif News 24</title>
+  <meta name="description" content="The requested article could not be found on Alif News 24." />
+  <meta name="robots" content="noindex, follow" />
+</head>
+<body style="margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;box-sizing:border-box;">
+  <main style="max-width:560px;width:100%;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:40px 32px;text-align:center;box-shadow:0 4px 24px rgba(15,23,42,0.06);">
+    <p style="margin:0 0 8px;font-size:13px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#dc2626;">Error 404</p>
+    <h1 style="margin:0 0 12px;font-size:28px;font-weight:800;line-height:1.2;">Page Not Found</h1>
+    <p style="margin:0 0 24px;font-size:15px;line-height:1.6;color:#475569;">We could not find a matching article for <code style="background:#f1f5f9;padding:2px 6px;border-radius:6px;font-size:13px;word-break:break-all;">${safePath}</code>. It may have been moved or removed.</p>
+    <a href="${escapeHtml(cleanBase)}/" style="display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 24px;border-radius:10px;">Go to Homepage</a>
+    <nav aria-label="Editions" style="margin-top:24px;padding-top:20px;border-top:1px solid #e2e8f0;display:flex;flex-wrap:wrap;gap:16px;justify-content:center;font-size:13px;font-weight:600;">
+      <a href="${escapeHtml(cleanBase)}/usa" style="color:#2563eb;text-decoration:none;">USA</a>
+      <a href="${escapeHtml(cleanBase)}/uk" style="color:#2563eb;text-decoration:none;">UK</a>
+      <a href="${escapeHtml(cleanBase)}/canada" style="color:#2563eb;text-decoration:none;">Canada</a>
+      <a href="${escapeHtml(cleanBase)}/australia" style="color:#2563eb;text-decoration:none;">Australia</a>
+    </nav>
+  </main>
+</body>
+</html>`;
+}
+
 const COUNTRY_META: Record<string, { label: string; title: string; desc: string }> = {
   usa: {
     label: 'United States Edition',
@@ -1057,6 +1364,8 @@ export function invalidateSsrCache(): void {
   countryPostsCache.clear();
   categoryPostsCache.clear();
   entityCache.clear();
+  legacyArticleIndexCache = null;
+  legacyResolutionCache.clear();
 }
 
 async function fetchSharedPublishedPostSummaries(): Promise<Array<Record<string, any>>> {
