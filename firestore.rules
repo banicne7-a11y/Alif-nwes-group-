@@ -168,11 +168,13 @@ service cloud.firestore {
           'darkMode', 'googleAnalyticsId', 'searchConsoleCode', 'adsenseClientId',
           'autoAds', 'breakingNewsTickerActive', 'breakingNewsText',
           'robotsTxt', 'rankSeo', 'seoRedirects', 'amazonAffiliateTag',
+          'amazonOneLinkScript',
           'aboutText', 'publisherText', 'copyrightText', 'columns'
         ])
         && isValidId(data.id)
         && (!('siteName' in data) || (data.siteName is string && data.siteName.size() <= 150))
         && (!('amazonAffiliateTag' in data) || (data.amazonAffiliateTag is string && data.amazonAffiliateTag.size() <= 64))
+        && (!('amazonOneLinkScript' in data) || (data.amazonOneLinkScript is string && data.amazonOneLinkScript.size() <= 4000))
         && (!('breakingNewsText' in data) || (data.breakingNewsText is string && data.breakingNewsText.size() <= 1000))
         && (!('robotsTxt' in data) || (data.robotsTxt is string && data.robotsTxt.size() <= 5000))
         && (!('rankSeo' in data) || data.rankSeo is map)

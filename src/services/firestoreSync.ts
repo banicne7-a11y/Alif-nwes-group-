@@ -327,6 +327,7 @@ export function sanitizePublicSettings(s: SystemSettings): Record<string, any> {
     breakingNewsText: trunc(s.breakingNewsText, 1000),
     robotsTxt: trunc(s.robotsTxt || '', 5000),
     amazonAffiliateTag: trunc(s.amazonAffiliateTag || '', 64),
+    amazonOneLinkScript: trunc(s.amazonOneLinkScript || '', 4000),
   };
   if (s.rankSeo && typeof s.rankSeo === 'object') {
     payload.rankSeo = cleanUndefined(s.rankSeo);

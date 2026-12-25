@@ -280,6 +280,7 @@ export interface SystemSettings {
   rankSeo?: RankSeoSettings;
   seoRedirects?: SeoRedirectRule[];
   amazonAffiliateTag?: string;
+  amazonOneLinkScript?: string;
 }
 
 export interface AffiliateProduct {

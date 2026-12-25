@@ -2,6 +2,7 @@ import { db } from './db';
 import { Post, SeoRedirectRule } from '../types';
 import { getPostPublicPath } from '../utils/countryEditions';
 import { buildArticleGraphSchema, smartExcerpt } from '../utils/rankSeo';
+import { parseAmazonOneLinkSnippet } from '../utils/amazonOneLink';
 
 /**
  * Normalizes user input for Google Search Console verification.
@@ -190,6 +191,66 @@ export function applyAdSenseVerificationTags(code?: string): string {
   return cleanId;
 }
 
+export function applyAmazonOneLinkScript(rawCode?: string): boolean {
+  if (typeof document === 'undefined') return false;
+  const isAdminOrPrivate =
+    typeof window !== 'undefined' &&
+    (window.location.pathname.startsWith('/admin') || isPrivatePortfolioPath());
+  if (isAdminOrPrivate) return false;
+
+  const settings = db.getSettings();
+  const raw = rawCode !== undefined ? rawCode : settings.amazonOneLinkScript || '';
+  const parsed = parseAmazonOneLinkSnippet(raw);
+
+  const existingNodes = Array.from(
+    document.querySelectorAll<HTMLScriptElement>('script[data-alif-onelink="true"]')
+  );
+
+  if (!parsed.valid || parsed.scripts.length === 0) {
+    existingNodes.forEach((node) => node.remove());
+    return false;
+  }
+
+  // Avoid reloading identical OneLink script tags already injected by SSR or previous navigation
+  const signature = parsed.scripts
+    .map((s) => `${s.src || ''}|${s.inlineCode || ''}|${s.async ? '1' : '0'}|${s.defer ? '1' : '0'}`)
+    .join(';;');
+  const existingSignature =
+    existingNodes.length === parsed.scripts.length
+      ? existingNodes
+          .map(
+            (el) =>
+              `${el.getAttribute('src') || ''}|${(el.textContent || '').trim()}|${el.hasAttribute('async') ? '1' : '0'}|${el.hasAttribute('defer') ? '1' : '0'}`
+          )
+          .join(';;')
+      : '';
+  if (existingSignature === signature) {
+    return true;
+  }
+
+  existingNodes.forEach((node) => node.remove());
+
+  for (const spec of parsed.scripts) {
+    const script = document.createElement('script');
+    script.setAttribute('data-alif-onelink', 'true');
+    if (spec.id) script.id = spec.id;
+    if (spec.type) script.type = spec.type;
+    if (spec.async) script.async = true;
+    if (spec.defer) script.defer = true;
+    if (spec.crossOrigin) script.crossOrigin = spec.crossOrigin;
+    if (spec.referrerPolicy) script.referrerPolicy = spec.referrerPolicy;
+    if (spec.charset) script.charset = spec.charset;
+    if (spec.src) {
+      script.src = spec.src;
+    } else if (spec.inlineCode) {
+      script.textContent = spec.inlineCode;
+    }
+    document.head.appendChild(script);
+  }
+
+  return true;
+}
+
 function setJsonLdScript(jsonLd?: Record<string, any> | null) {
   if (typeof document === 'undefined') return;
   let script = document.querySelector<HTMLScriptElement>('script[type="application/ld+json"]');
@@ -317,6 +378,7 @@ export function updatePageSeo(options: {
 
   applyGoogleVerificationTag();
   applyAdSenseVerificationTags();
+  applyAmazonOneLinkScript();
 
   const activeGaId = applyGoogleAnalyticsTag();
   if (

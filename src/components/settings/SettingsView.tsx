@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Settings as SettingsIcon,
   Globe,
@@ -7,8 +7,11 @@ import {
   Shield,
   Send,
   CheckCircle,
+  ShoppingBag,
+  AlertCircle,
 } from 'lucide-react';
 import { db } from '../../services/db';
+import { firestoreSync } from '../../services/firestoreSync';
 import { toast } from '../../services/toast';
 import {
   cleanAdSensePublisherId,
@@ -16,6 +19,7 @@ import {
   cleanGoogleAnalyticsId,
   applyGoogleAnalyticsTag,
 } from '../../services/seo';
+import { MAX_AMAZON_ONELINK_LENGTH, parseAmazonOneLinkSnippet } from '../../utils/amazonOneLink';
 
 export const SettingsView: React.FC = () => {
   const currentSettings = db.getSettings();
@@ -38,8 +42,32 @@ export const SettingsView: React.FC = () => {
   const [autoAds, setAutoAds] = useState(currentSettings.autoAds);
   const [gaId, setGaId] = useState(currentSettings.googleAnalyticsId);
 
+  // Amazon OneLink
+  const [amazonOneLinkScript, setAmazonOneLinkScript] = useState(
+    currentSettings.amazonOneLinkScript || ''
+  );
+  const [oneLinkDirty, setOneLinkDirty] = useState(false);
+
+  useEffect(() => {
+    const unsub = db.subscribe(() => {
+      if (!oneLinkDirty) {
+        setAmazonOneLinkScript(db.getSettings().amazonOneLinkScript || '');
+      }
+    });
+    return unsub;
+  }, [oneLinkDirty]);
+
+  const oneLinkValidation = parseAmazonOneLinkSnippet(amazonOneLinkScript);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedOneLink = amazonOneLinkScript.trim();
+    const checkOneLink = parseAmazonOneLinkSnippet(trimmedOneLink);
+    if (!checkOneLink.valid) {
+      toast.error(checkOneLink.error || 'Invalid Amazon OneLink script code.');
+      return;
+    }
+
     const normalizedAdSense = cleanAdSensePublisherId(adsenseId) || adsenseId.trim();
     if (normalizedAdSense !== adsenseId) {
       setAdsenseId(normalizedAdSense);
@@ -61,7 +89,10 @@ export const SettingsView: React.FC = () => {
       adsenseClientId: normalizedAdSense,
       autoAds,
       googleAnalyticsId: normalizedGa,
+      amazonOneLinkScript: trimmedOneLink,
     });
+    setOneLinkDirty(false);
+    firestoreSync.invalidatePublicCache();
     if (normalizedGa) {
       applyGoogleAnalyticsTag(normalizedGa);
     }
@@ -287,6 +318,66 @@ export const SettingsView: React.FC = () => {
               />
               <span>Enable AdSense Auto-Ads on Public Frontpage</span>
             </label>
+          </div>
+        </div>
+
+        {/* Amazon OneLink Header Script */}
+        <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div className="flex items-center gap-2">
+              <ShoppingBag className="w-5 h-5 text-amber-600" />
+              <h2 className="font-extrabold text-sm text-slate-900">Amazon OneLink Script</h2>
+            </div>
+            {amazonOneLinkScript.trim() && oneLinkValidation.valid && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                <CheckCircle className="w-3.5 h-3.5" />
+                Ready ({oneLinkValidation.scripts.length} script
+                {oneLinkValidation.scripts.length === 1 ? '' : 's'})
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-2 text-xs">
+            <label
+              htmlFor="amazon-onelink-script"
+              className="block font-semibold text-slate-700"
+            >
+              Amazon OneLink JavaScript Code (Loaded in &lt;head&gt; on every public page)
+            </label>
+            <textarea
+              id="amazon-onelink-script"
+              rows={5}
+              maxLength={MAX_AMAZON_ONELINK_LENGTH}
+              value={amazonOneLinkScript}
+              onChange={(e) => {
+                setOneLinkDirty(true);
+                setAmazonOneLinkScript(e.target.value);
+              }}
+              placeholder={
+                '<script async src="https://z-na.associates-amazon.com/onetag/v2?MarketPlace=US&instanceId=YOUR_INSTANCE_ID"></script>'
+              }
+              className={`w-full px-3 py-2.5 font-mono text-[11px] leading-relaxed border rounded-lg focus:outline-hidden focus:ring-2 ${
+                amazonOneLinkScript.trim() && !oneLinkValidation.valid
+                  ? 'border-rose-300 bg-rose-50/40 focus:ring-rose-400'
+                  : 'border-slate-200 bg-slate-50/60 focus:ring-amber-500'
+              }`}
+            />
+            {amazonOneLinkScript.trim() && !oneLinkValidation.valid ? (
+              <p className="flex items-start gap-1.5 text-[11px] font-semibold text-rose-600">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{oneLinkValidation.error}</span>
+              </p>
+            ) : (
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Paste the official OneLink / OneTag JavaScript code from Amazon Associates. When
+                saved, it loads automatically inside the page header (<span className="font-mono">&lt;head&gt;</span>)
+                on every public page, including articles, <span className="font-mono">/affiliated-produts</span>,
+                and product detail pages. Leave blank to disable.
+              </p>
+            )}
+            <p className="text-[10px] text-slate-400 text-right tabular-nums">
+              {amazonOneLinkScript.length} / {MAX_AMAZON_ONELINK_LENGTH} characters
+            </p>
           </div>
         </div>
 

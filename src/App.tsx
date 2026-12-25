@@ -42,6 +42,7 @@ import {
   matchClientRedirectRule,
   applyGoogleVerificationTag,
   applyAdSenseVerificationTags,
+  applyAmazonOneLinkScript,
 } from './services/seo';
 import { authService } from './services/auth';
 import { auth, onAuthStateChanged } from './services/firebase';
@@ -110,6 +111,7 @@ export default function App() {
     if (parseCurrentRoute().type !== 'portfolio') {
       applyGoogleVerificationTag();
       applyAdSenseVerificationTags();
+      applyAmazonOneLinkScript();
     }
 
     const handleSync = () => {
@@ -361,6 +363,7 @@ export default function App() {
       if (route.type !== 'portfolio') {
         applyGoogleVerificationTag();
         applyAdSenseVerificationTags();
+        applyAmazonOneLinkScript();
       }
       const prunedCount = db.runOneTimeAdminEmptyCategoryPrune();
       if (prunedCount > 0) {

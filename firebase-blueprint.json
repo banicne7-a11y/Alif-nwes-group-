@@ -185,6 +185,7 @@
         "rankSeo": { "type": "object" },
         "seoRedirects": { "type": "array" },
         "amazonAffiliateTag": { "type": "string", "maxLength": 64 },
+        "amazonOneLinkScript": { "type": "string", "maxLength": 4000 },
         "aboutText": { "type": "string", "maxLength": 2000 },
         "publisherText": { "type": "string", "maxLength": 300 },
         "copyrightText": { "type": "string", "maxLength": 300 },

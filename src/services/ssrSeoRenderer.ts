@@ -3,6 +3,7 @@ import {
   findAffiliateProductByParam,
   getAffiliateProductPath,
 } from '../utils/affiliateUrl.js';
+import { buildSafeAmazonOneLinkHeadHtml } from '../utils/amazonOneLink.js';
 import {
   fetchSupabaseArticleRaw,
   fetchSupabaseCollectionList,
@@ -87,6 +88,7 @@ interface SiteSeoConfig {
   adsenseClientId: string;
   searchConsoleCode: string;
   googleAnalyticsId: string;
+  amazonOneLinkScript: string;
   siteName: string;
   titleSeparator: string;
   homeSeoTitle: string;
@@ -481,6 +483,7 @@ const DEFAULT_SITE_CONFIG: SiteSeoConfig = {
   adsenseClientId: '',
   searchConsoleCode: '',
   googleAnalyticsId: '',
+  amazonOneLinkScript: '',
   siteName: 'Alif News 24',
   titleSeparator: '|',
   homeSeoTitle: '',
@@ -629,6 +632,7 @@ async function fetchSiteConfig(): Promise<SiteSeoConfig> {
       adsenseClientId: readStr(fields, 'adsenseClientId').trim(),
       searchConsoleCode: readStr(fields, 'searchConsoleCode').trim(),
       googleAnalyticsId: readStr(fields, 'googleAnalyticsId').trim(),
+      amazonOneLinkScript: readStr(fields, 'amazonOneLinkScript').trim(),
       siteName: readStr(fields, 'siteName').trim() || 'Alif News 24',
       titleSeparator: readStr(rankFields, 'titleSeparator').trim() || '|',
       homeSeoTitle: readStr(rankFields, 'homeSeoTitle').trim(),
@@ -1855,6 +1859,12 @@ export async function injectSeoIntoHtml(
       const gaTag = `<script async src="https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(gaId)}" data-alif-ga="true"></script>\n    <script data-alif-ga-init="true">window.dataLayer=window.dataLayer||[];function gtag(){window.dataLayer.push(arguments);}window.gtag=window.gtag||gtag;gtag('js',new Date());if(!window.location.pathname.startsWith('/admin')){gtag('config','${escapeHtml(gaId)}');}</script>`;
       html = html.replace(/<\/head>/i, `    ${gaTag}\n  </head>`);
     }
+  }
+
+  const oneLinkHeadHtml = buildSafeAmazonOneLinkHeadHtml(siteCfg.amazonOneLinkScript);
+  if (oneLinkHeadHtml) {
+    html = html.replace(/<script\b[^>]*data-alif-onelink="true"[^>]*>[\s\S]*?<\/script>\s*/gi, '');
+    html = html.replace(/<\/head>/i, `    ${oneLinkHeadHtml}\n  </head>`);
   }
 
   const defaultRobots =
