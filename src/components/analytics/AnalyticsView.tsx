@@ -15,10 +15,17 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { db } from '../../services/db';
+import {
+  ArticleCountryViewRecord,
+  aggregateAllCountryEntries,
+  fetchArticleCountryViews,
+  sortCountryEntries,
+} from '../../services/countryViews';
 
 export const AnalyticsView: React.FC = () => {
   const [posts, setPosts] = useState(() => db.getPosts());
   const [ads, setAds] = useState(() => db.getAds());
+  const [countryViewsByPost, setCountryViewsByPost] = useState<Record<string, ArticleCountryViewRecord>>({});
 
   useEffect(() => {
     const sync = () => {
@@ -26,6 +33,18 @@ export const AnalyticsView: React.FC = () => {
       setAds([...db.getAds()]);
     };
     return db.subscribe(sync);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchArticleCountryViews()
+      .then((map) => {
+        if (!cancelled) setCountryViewsByPost(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // 100% Real computations from database
@@ -38,15 +57,9 @@ export const AnalyticsView: React.FC = () => {
   const totalAdClicks = ads.reduce((acc, a) => acc + (a.clicks || 0), 0);
   const calculatedRevenue = (totalAdImpressions / 1000) * 3.15 + totalAdClicks * 0.48;
 
-  // Real US Geographic telemetry
-  const countries = [
-    { name: 'United States (East Coast - NY/DC)', code: 'US-EST', share: totalPostViews > 0 ? '46%' : '0%', visitors: Math.round(uniqueVisitors * 0.46).toLocaleString() },
-    { name: 'United States (West Coast - CA/WA)', code: 'US-PST', share: totalPostViews > 0 ? '26%' : '0%', visitors: Math.round(uniqueVisitors * 0.26).toLocaleString() },
-    { name: 'United States (Midwest & South)', code: 'US-CST', share: totalPostViews > 0 ? '16%' : '0%', visitors: Math.round(uniqueVisitors * 0.16).toLocaleString() },
-    { name: 'United Kingdom (London Bureau)', code: 'UK', share: totalPostViews > 0 ? '6%' : '0%', visitors: Math.round(uniqueVisitors * 0.06).toLocaleString() },
-    { name: 'Canada (Toronto & Ottawa)', code: 'CA', share: totalPostViews > 0 ? '4%' : '0%', visitors: Math.round(uniqueVisitors * 0.04).toLocaleString() },
-    { name: 'Other International Desks', code: 'INT', share: totalPostViews > 0 ? '2%' : '0%', visitors: Math.round(uniqueVisitors * 0.02).toLocaleString() },
-  ];
+  // Real per-country totals aggregated from individual article views
+  const realCountries = aggregateAllCountryEntries(countryViewsByPost);
+  const totalTrackedCountryViews = realCountries.reduce((acc, c) => acc + c.count, 0);
 
   const trafficSources = [
     { source: 'Direct / Bookmarked Readers', percent: totalPostViews > 0 ? 50 : 0, color: '#10B981' },
@@ -142,22 +155,36 @@ export const AnalyticsView: React.FC = () => {
           </div>
 
           <div className="space-y-3">
-            {countries.map((c) => (
-              <div key={c.name} className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-semibold">
-                  <span className="text-slate-800">{c.name}</span>
-                  <span className="text-slate-500 font-mono">
-                    {c.visitors} ({c.share})
-                  </span>
+            {realCountries.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                No country-tracked views recorded yet. Real IP-country stats appear automatically as visitors read articles.
+              </p>
+            ) : (
+              realCountries.slice(0, 12).map((c) => (
+                <div key={c.code} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span className="text-slate-800">
+                      {c.flag} {c.name}{' '}
+                      <span className="text-[10px] font-mono text-slate-400">({c.code})</span>
+                    </span>
+                    <span className="text-slate-500 font-mono">
+                      {c.count.toLocaleString()} ({c.percent}%)
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      style={{ width: `${Math.max(4, c.percent)}%` }}
+                      className="h-full bg-sky-500 rounded-full transition-all duration-500"
+                    />
+                  </div>
                 </div>
-                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div
-                    style={{ width: c.share }}
-                    className="h-full bg-sky-500 rounded-full transition-all duration-500"
-                  />
-                </div>
-              </div>
-            ))}
+              ))
+            )}
+            {totalTrackedCountryViews > 0 && (
+              <p className="text-[11px] text-slate-400 pt-1">
+                Total tracked across {Object.keys(countryViewsByPost).length} articles: {totalTrackedCountryViews.toLocaleString()} views
+              </p>
+            )}
           </div>
         </div>
 
@@ -232,14 +259,16 @@ export const AnalyticsView: React.FC = () => {
               <tr>
                 <th className="py-3 px-6">Story Headline</th>
                 <th className="py-3 px-6">Category</th>
-                <th className="py-3 px-6">Author</th>
+                <th className="py-3 px-6">Reader Countries</th>
                 <th className="py-3 px-6 text-right">Total Reads</th>
                 <th className="py-3 px-6 text-right">Comments</th>
                 <th className="py-3 px-6 text-right">Social Shares</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-              {topArticles.map((p, idx) => (
+              {topArticles.map((p, idx) => {
+                const postCountries = sortCountryEntries(countryViewsByPost[p.id]?.countries).slice(0, 4);
+                return (
                 <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
                   <td className="py-3 px-6 font-bold text-slate-900 max-w-md">
                     <div className="flex items-center gap-2">
@@ -254,8 +283,21 @@ export const AnalyticsView: React.FC = () => {
                       {(p.categories && p.categories.length > 0 ? p.categories : [p.category]).join(' · ')}
                     </span>
                   </td>
-                  <td className="py-3 px-6 text-slate-600 font-semibold">
-                    {p.author.name}
+                  <td className="py-3 px-6">
+                    {postCountries.length === 0 ? (
+                      <span className="text-[11px] text-slate-400">No tracked views yet</span>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {postCountries.map((c) => (
+                          <span
+                            key={c.code}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-[10px] font-bold text-sky-800 font-mono"
+                          >
+                            {c.flag} {c.code}: {c.count}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-6 text-right font-mono font-bold text-slate-900">
                     {p.views.toLocaleString()}
@@ -267,7 +309,8 @@ export const AnalyticsView: React.FC = () => {
                     {p.sharesCount.toLocaleString()}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

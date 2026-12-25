@@ -27,6 +27,7 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import { db } from '../../services/db';
+import { trackArticleCountryView } from '../../services/countryViews';
 import { api } from '../../services/api';
 import { Post, Comment, Page, AdPlacement, TargetCountry, AffiliateProduct } from '../../types';
 import { AffiliateStoreView } from './AffiliateStoreView';
@@ -246,6 +247,7 @@ export const PublicWebsiteView: React.FC<PublicWebsiteViewProps> = ({
   React.useEffect(() => {
     if (activeArticle && activeArticle.status === 'published') {
       db.incrementPostViews(activeArticle.id);
+      void trackArticleCountryView(activeArticle.id, activeArticle.title);
       const updated = db.getPosts().find((p) => p.id === activeArticle.id);
       if (updated && updated.views !== activeArticle.views) {
         setActiveArticle(updated);

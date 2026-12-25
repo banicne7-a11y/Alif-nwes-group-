@@ -39,6 +39,10 @@ import {
   upsertSupabaseDocs,
   verifyAdminBearerToken,
 } from './src/services/supabaseServer';
+import {
+  getAllArticleCountryViews,
+  recordArticleCountryView,
+} from './src/services/countryViewsServer';
 import { fetchGoogleTrendsFeed, runGeminiEditorialAction } from './src/services/trendsAndAiServer';
 import { getEditionFromIsoCountry } from './src/utils/countryEditions';
 
@@ -107,7 +111,17 @@ app.post('/api/trends', async (req, res) => {
 // -------------------------------------------------------------
 // Geo Country Detection Helper (Bot-Safe Auto Edition)
 // -------------------------------------------------------------
-app.get('/api/geo', (req, res) => {
+app.get('/api/geo', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (String(req.query?.action || '') === 'country_views') {
+    const auth = await verifyAdminBearerToken(req.headers.authorization);
+    if (!auth.ok) {
+      return res.status(401).json({ ok: false, error: auth.error });
+    }
+    const postId = typeof req.query?.postId === 'string' ? req.query.postId.trim() : undefined;
+    const byPostId = await getAllArticleCountryViews(postId || undefined);
+    return res.json({ ok: true, byPostId });
+  }
   const ua = String(req.headers['user-agent'] || '');
   const isBot = BOT_UA_REGEX.test(ua);
   const rawCountry =
@@ -118,6 +132,38 @@ app.get('/api/geo', (req, res) => {
   const countryCode = String(rawCountry).toUpperCase().trim();
   const edition = getEditionFromIsoCountry(countryCode);
   res.json({ countryCode, edition, isBot });
+});
+
+app.post('/api/geo', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ua = String(req.headers['user-agent'] || '');
+  if (BOT_UA_REGEX.test(ua)) {
+    return res.json({ ok: true, skipped: 'bot' });
+  }
+  const rawCountry =
+    req.query?.geo ||
+    req.headers['x-vercel-ip-country'] ||
+    req.headers['cf-ipcountry'] ||
+    '';
+  const countryCode = String(rawCountry).toUpperCase().trim();
+  const ipKey = String(req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.ip || '')
+    .split(',')[0]
+    .trim()
+    .slice(0, 64);
+  const result = await recordArticleCountryView({
+    postId: req.body?.postId,
+    title: req.body?.title,
+    countryCode,
+    ipKey,
+  });
+  if (!result.ok) {
+    return res.status(400).json({ ok: false, error: result.error });
+  }
+  return res.json({
+    ok: true,
+    countryCode: countryCode || 'XX',
+    ...(result.skipped ? { skipped: result.skipped } : {}),
+  });
 });
 
 // -------------------------------------------------------------

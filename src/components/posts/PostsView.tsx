@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   FileText,
   RotateCcw,
+  Globe,
 } from 'lucide-react';
 import { db } from '../../services/db';
 import { toast } from '../../services/toast';
@@ -23,6 +24,11 @@ import { Post, PostStatus } from '../../types';
 import { COUNTRY_EDITIONS, TARGET_COUNTRY_LIST, getPostPublicPath } from '../../utils/countryEditions';
 import { auditPostObject } from '../../utils/rankSeo';
 import { firestoreSync } from '../../services/firestoreSync';
+import {
+  ArticleCountryViewRecord,
+  fetchArticleCountryViews,
+  sortCountryEntries,
+} from '../../services/countryViews';
 
 interface PostsViewProps {
   onNavigate: (view: string, subParam?: any) => void;
@@ -51,6 +57,8 @@ export const PostsView: React.FC<PostsViewProps> = ({
   const [remoteHasMore, setRemoteHasMore] = useState<boolean>(() => db.getPostsPaginationState().hasMore);
   const [nextCursor, setNextCursor] = useState<{ updatedAt: string; id: string } | null>(null);
   const [totalFirebasePosts, setTotalFirebasePosts] = useState<number | null>(null);
+  const [countryViewsByPost, setCountryViewsByPost] = useState<Record<string, ArticleCountryViewRecord>>({});
+  const [countryModalPost, setCountryModalPost] = useState<Post | null>(null);
 
   const categories = db.getCategories();
 
@@ -93,6 +101,19 @@ export const PostsView: React.FC<PostsViewProps> = ({
       .catch(() => {
         // Non-fatal
       });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load real per-article visitor country stats from /api/geo (Supabase-backed, 0 Firestore reads)
+  React.useEffect(() => {
+    let cancelled = false;
+    fetchArticleCountryViews()
+      .then((map) => {
+        if (!cancelled) setCountryViewsByPost(map);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -536,6 +557,27 @@ export const PostsView: React.FC<PostsViewProps> = ({
                         </span>
                       </div>
                       {(() => {
+                        const rec = countryViewsByPost[post.id];
+                        const topCountries = sortCountryEntries(rec?.countries).slice(0, 3);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => setCountryModalPost(post)}
+                            className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 px-2 py-0.5 rounded-md border border-sky-200 bg-sky-50/70 hover:bg-sky-100 text-[10px] font-bold text-sky-800 cursor-pointer transition-colors"
+                            title="View reader countries for this article"
+                          >
+                            <Globe className="w-3 h-3 shrink-0" />
+                            {topCountries.length > 0 ? (
+                              <span>
+                                {topCountries.map((c) => `${c.flag} ${c.code}:${c.count}`).join(' · ')}
+                              </span>
+                            ) : (
+                              <span>0 countries</span>
+                            )}
+                          </button>
+                        );
+                      })()}
+                      {(() => {
                         const score = auditPostObject(post).score;
                         const toneClass =
                           score >= 81
@@ -710,6 +752,67 @@ export const PostsView: React.FC<PostsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Per-Article Reader Countries Modal */}
+      {countryModalPost && (() => {
+        const rec = countryViewsByPost[countryModalPost.id];
+        const entries = sortCountryEntries(rec?.countries);
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95">
+              <div className="flex items-start justify-between pb-3 border-b border-slate-100 mb-4 gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <Globe className="w-4 h-4 text-sky-600 shrink-0" />
+                    <h3 className="font-bold text-base text-slate-900">Readers by Country</h3>
+                  </div>
+                  <p className="text-xs text-slate-500 truncate mt-0.5">{countryModalPost.title}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCountryModalPost(null)}
+                  className="text-slate-400 hover:text-slate-600 text-sm font-bold cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {entries.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  No country-tracked views recorded for this article yet. Views will appear automatically when readers open this article.
+                </div>
+              ) : (
+                <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+                  <div className="flex items-center justify-between text-xs font-bold text-slate-700 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                    <span>Total Tracked Reads</span>
+                    <span className="font-mono text-sky-700">{(rec?.total || 0).toLocaleString()}</span>
+                  </div>
+                  {entries.map((entry) => (
+                    <div key={entry.code} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs font-semibold">
+                        <span className="text-slate-800 flex items-center gap-1.5">
+                          <span>{entry.flag}</span>
+                          <span>{entry.name}</span>
+                          <span className="text-[10px] font-mono text-slate-400">({entry.code})</span>
+                        </span>
+                        <span className="font-mono text-slate-700">
+                          {entry.count.toLocaleString()} ({entry.percent}%)
+                        </span>
+                      </div>
+                      <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          style={{ width: `${Math.max(4, entry.percent)}%` }}
+                          className="h-full bg-sky-500 rounded-full transition-all duration-300"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

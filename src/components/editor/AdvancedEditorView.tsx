@@ -43,6 +43,11 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../../services/db';
+import {
+  ArticleCountryViewRecord,
+  fetchArticleCountryViews,
+  sortCountryEntries,
+} from '../../services/countryViews';
 import { api } from '../../services/api';
 import { toast } from '../../services/toast';
 import { Post, EditorBlock, PostStatus, TargetCountry, MediaItem } from '../../types';
@@ -103,7 +108,25 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
   );
   const [status, setStatus] = useState<PostStatus>(postToEdit?.status || 'draft');
   const [targetCountry, setTargetCountry] = useState<TargetCountry>(postToEdit?.targetCountry || 'usa');
+  const [articleCountryViews, setArticleCountryViews] = useState<ArticleCountryViewRecord | null>(null);
   const [authorId, setAuthorId] = useState<string>(postToEdit?.author?.id || currentUser.id);
+
+  useEffect(() => {
+    const pid = postToEdit?.id;
+    if (!pid) {
+      setArticleCountryViews(null);
+      return;
+    }
+    let cancelled = false;
+    fetchArticleCountryViews(pid)
+      .then((map) => {
+        if (!cancelled) setArticleCountryViews(map[pid] || null);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [postToEdit?.id]);
   const [authorName, setAuthorName] = useState<string>(postToEdit?.author?.name || currentUser.name);
   const [authorRole, setAuthorRole] = useState<string>(postToEdit?.author?.role || currentUser.role || 'Correspondent');
   const [authorAvatar, setAuthorAvatar] = useState<string>(postToEdit?.author?.avatar || currentUser.avatar);
@@ -3274,6 +3297,49 @@ export const AdvancedEditorView: React.FC<AdvancedEditorViewProps> = ({
                 {slug || 'post-slug'}
               </p>
             </div>
+
+            {postToEdit?.id && (() => {
+              const entries = sortCountryEntries(articleCountryViews?.countries);
+              return (
+                <div className="pt-2 border-t border-slate-100 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                      <Globe className="w-3.5 h-3.5 text-sky-600" />
+                      Readers by Country
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-sky-700 bg-sky-50 border border-sky-200 px-1.5 py-0.5 rounded-sm">
+                      {articleCountryViews?.total || 0} tracked
+                    </span>
+                  </div>
+                  {entries.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">
+                      No country views recorded yet for this article.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+                      {entries.map((c) => (
+                        <div key={c.code} className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                            <span className="truncate">
+                              {c.flag} {c.name}
+                            </span>
+                            <span className="font-mono text-slate-600 shrink-0 ml-2">
+                              {c.count} ({c.percent}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              style={{ width: `${Math.max(4, c.percent)}%` }}
+                              className="h-full bg-sky-500 rounded-full"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="pt-2 border-t border-slate-100 space-y-2">
               <label className="block text-xs font-semibold text-slate-700">
